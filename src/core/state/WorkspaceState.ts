@@ -2,13 +2,15 @@ import * as THREE from 'three';
 import { WorkspaceEntity } from '../models/Entity';
 import { Mirror, MirrorConfig } from '../models/Mirror';
 import { ReferenceObject, ReferenceObjectConfig, ReferenceShape } from '../models/ReferenceObject';
+import { HistoryManager } from '../history/HistoryManager';
+import { AddEntityCommand, RemoveEntityCommand, BatchCommand } from '../history/Command';
+import { RadialBundleGenerator, RadialBundleOptions } from '../geometry/RadialBundle';
 
 export type WorkspaceListener<T> = (data: T) => void;
 
-/**
- * Central state store managing all 3D workspace entities (mirrors, reference objects) and selection.
- */
 export class WorkspaceState {
+  public readonly history: HistoryManager = new HistoryManager();
+
   private readonly entities: Map<string, WorkspaceEntity> = new Map();
   private selectedEntityId: string | null = null;
   private mirrorCounter = 1;
@@ -44,12 +46,71 @@ export class WorkspaceState {
       rotation: config?.rotation ?? new THREE.Euler(0, 0, 0),
       scale: config?.scale ?? new THREE.Vector3(1, 1, 1),
       localVertices: config?.localVertices,
-      zeroThickness: config?.zeroThickness ?? true
+      zeroThickness: config?.zeroThickness ?? true,
+      hingeAxis: config?.hingeAxis ?? 'center'
     });
 
-    this.registerEntity(mirror);
-    this.selectEntity(mirror.id);
+    this.addEntity(mirror, true);
     return mirror;
+  }
+
+  public createAdjacentMirror(sourceMirror: Mirror): Mirror {
+    let maxX = 1;
+    if (sourceMirror.localVertices.length > 0) {
+      maxX = -Infinity;
+      for (const v of sourceMirror.localVertices) {
+        if (v.x > maxX) maxX = v.x;
+      }
+    }
+
+    const newWidth = 2.0;
+    const localOffset = new THREE.Vector3(
+      maxX + newWidth / (2 * (sourceMirror.scale.x || 1)),
+      0,
+      0
+    );
+    const worldPos = localOffset.applyMatrix4(sourceMirror.getMatrix());
+
+    const name = `Mirror ${this.mirrorCounter++}`;
+    const mirror = new Mirror({
+      name,
+      position: worldPos,
+      rotation: sourceMirror.rotation.clone(),
+      scale: new THREE.Vector3(1, sourceMirror.scale.y, 1),
+      zeroThickness: sourceMirror.zeroThickness,
+      hingeAxis: sourceMirror.hingeAxis
+    });
+
+    this.addEntity(mirror, true);
+    return mirror;
+  }
+
+  public createRadialBundle(options: RadialBundleOptions): Mirror[] {
+    const specs = RadialBundleGenerator.generate(options);
+    const mirrors: Mirror[] = [];
+
+    for (const spec of specs) {
+      const mirror = new Mirror({
+        name: spec.config.name ?? `Mirror ${this.mirrorCounter++}`,
+        position: spec.config.position ?? new THREE.Vector3(0, 1, 0),
+        rotation: spec.config.rotation ?? new THREE.Euler(0, 0, 0),
+        scale: spec.config.scale ?? new THREE.Vector3(1, 1, 1),
+        zeroThickness: spec.config.zeroThickness ?? true
+      });
+      mirrors.push(mirror);
+      this.registerEntity(mirror);
+    }
+
+    if (!this.history.isBusy() && mirrors.length > 0) {
+      const commands = mirrors.map((m) => new AddEntityCommand(this, m));
+      this.history.push(new BatchCommand(commands, `Spawn ${options.mode === 'wedge' ? 'Wedge' : 'Polygon'} Bundle`));
+    }
+
+    if (mirrors.length > 0) {
+      this.selectEntity(mirrors[0].id);
+    }
+
+    return mirrors;
   }
 
   public createReferenceObject(shape: ReferenceShape, config?: Partial<ReferenceObjectConfig>): ReferenceObject {
@@ -64,9 +125,18 @@ export class WorkspaceState {
       color: config?.color
     });
 
-    this.registerEntity(refObj);
-    this.selectEntity(refObj.id);
+    this.addEntity(refObj, true);
     return refObj;
+  }
+
+  public addEntity(entity: WorkspaceEntity, select = true): void {
+    this.registerEntity(entity);
+    if (!this.history.isBusy()) {
+      this.history.push(new AddEntityCommand(this, entity));
+    }
+    if (select) {
+      this.selectEntity(entity.id);
+    }
   }
 
   private registerEntity(entity: WorkspaceEntity): void {
@@ -84,7 +154,12 @@ export class WorkspaceState {
   }
 
   public removeEntity(id: string): void {
-    if (!this.entities.has(id)) return;
+    const entity = this.entities.get(id);
+    if (!entity) return;
+
+    if (!this.history.isBusy()) {
+      this.history.push(new RemoveEntityCommand(this, entity));
+    }
 
     this.entities.delete(id);
 

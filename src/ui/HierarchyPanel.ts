@@ -90,11 +90,16 @@ export class HierarchyPanel {
 
     const spawnMirrorBtn = this.container.querySelector('#btn-spawn-mirror') as HTMLButtonElement;
     spawnMirrorBtn.addEventListener('click', () => {
-      const existingCount = this.workspaceState.getAllEntities().length;
-      const offset = (existingCount % 4) * 0.4;
-      this.workspaceState.createSquareMirror({
-        position: new THREE.Vector3(offset, 1 + offset * 0.1, offset * 0.2)
-      });
+      const selected = this.workspaceState.getSelectedEntity();
+      if (selected && selected instanceof Mirror) {
+        this.workspaceState.createAdjacentMirror(selected);
+      } else {
+        const existingCount = this.workspaceState.getAllEntities().length;
+        const offset = (existingCount % 4) * 0.4;
+        this.workspaceState.createSquareMirror({
+          position: new THREE.Vector3(offset, 1 + offset * 0.1, offset * 0.2)
+        });
+      }
     });
 
     const spawnCubeBtn = this.container.querySelector('#btn-spawn-cube') as HTMLButtonElement;

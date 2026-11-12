@@ -1,16 +1,23 @@
 import * as THREE from 'three';
 import { WorkspaceState } from '../core/state/WorkspaceState';
-import { WorkspaceEntity } from '../core/models/Entity';
+import { WorkspaceEntity, RotationAxisMode } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
-import { ReferenceObject } from '../core/models/ReferenceObject';
+import { captureTransformSnapshot, TransformSnapshot, TransformCommand } from '../core/history/Command';
+import { InteractionManager } from '../rendering/InteractionManager';
 
 export class InspectorPanel {
   private readonly container: HTMLElement;
   private readonly workspaceState: WorkspaceState;
+  private readonly interactionManager?: InteractionManager;
   private isEditingInputField = false;
+  private inputFocusTransform: TransformSnapshot | null = null;
+  private inputFocusAnchor: THREE.Vector3 | null = null;
+  private activeEditingInputId: string | null = null;
+  private cancelEdgePicker: (() => void) | null = null;
 
-  constructor(parent: HTMLElement, workspaceState: WorkspaceState) {
+  constructor(parent: HTMLElement, workspaceState: WorkspaceState, interactionManager?: InteractionManager) {
     this.workspaceState = workspaceState;
+    this.interactionManager = interactionManager;
 
     this.container = document.createElement('aside');
     this.container.className = 'inspector-panel hidden';
@@ -23,6 +30,10 @@ export class InspectorPanel {
 
   private bindState(): void {
     this.workspaceState.onSelectionChanged((selected) => {
+      if (this.cancelEdgePicker) {
+        this.cancelEdgePicker();
+        this.cancelEdgePicker = null;
+      }
       this.update(selected);
     });
 
@@ -44,20 +55,20 @@ export class InspectorPanel {
     this.container.classList.remove('hidden');
 
     const isMirror = selected instanceof Mirror;
-    const isReference = selected instanceof ReferenceObject;
     const pos = selected.position;
     const rot = selected.rotation;
     const scale = selected.scale;
+    const mode = selected.rotationAxisMode;
 
     const radToDeg = (r: number) => Number(((r * 180) / Math.PI).toFixed(1));
 
-    let specificHtml = '';
+    let mirrorTelemetryHtml = '';
     if (isMirror) {
       const mirror = selected as Mirror;
       const normal = mirror.getWorldNormal();
       const plane = mirror.getPlane();
 
-      specificHtml = `
+      mirrorTelemetryHtml = `
         <div class="property-group">
           <span class="property-label">World Normal</span>
           <div class="vec-readout">
@@ -74,18 +85,10 @@ export class InspectorPanel {
           </div>
         </div>
       `;
-    } else if (isReference) {
-      const ref = selected as ReferenceObject;
-      specificHtml = `
-        <div class="property-group">
-          <span class="property-label">Reference Primitive</span>
-          <div class="state-toggle-row">
-            <span class="toggle-description">Geometry</span>
-            <span class="badge">${ref.shape.toUpperCase()}</span>
-          </div>
-        </div>
-      `;
     }
+
+    const anchor = selected.customAxisAnchor;
+    const dir = selected.customAxisDirection;
 
     this.container.innerHTML = `
       <div class="panel-header">
@@ -156,7 +159,92 @@ export class InspectorPanel {
           </div>
         </div>
 
-        ${specificHtml}
+        <!-- Rotation Pivot / Arbitrary Axis Section -->
+        <div class="property-group">
+          <span class="property-label">Rotation Axis / Pivot</span>
+          <div class="tool-segmented-group full-width" role="group" aria-label="Rotation axis mode">
+            <button id="btn-axis-center" class="tool-segment-btn ${mode === 'center' ? 'active' : ''}" type="button" title="Center pivot (Origin)">Center</button>
+            ${isMirror ? `
+              <button id="btn-axis-left" class="tool-segment-btn ${mode === 'left_edge' ? 'active' : ''}" type="button" title="Left edge hinge">Left Edge</button>
+              <button id="btn-axis-right" class="tool-segment-btn ${mode === 'right_edge' ? 'active' : ''}" type="button" title="Right edge hinge">Right Edge</button>
+            ` : ''}
+            <button id="btn-axis-custom" class="tool-segment-btn ${mode === 'custom' ? 'active' : ''}" type="button" title="Custom 3D Axis">Custom Axis</button>
+          </div>
+        </div>
+
+        <!-- Custom Axis Parameters Panel -->
+        <div id="custom-axis-controls" class="custom-axis-container ${mode === 'custom' ? '' : 'hidden'}">
+          <div class="property-group">
+            <div class="axis-header-row">
+              <span class="property-label">Anchor Point (P)</span>
+              <button id="btn-anchor-to-obj" class="axis-inline-btn" type="button" title="Snap anchor to entity center">To Object</button>
+            </div>
+            <div class="input-vec-row">
+              <label class="input-num-wrapper">
+                <span class="axis-tag">X</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-anchor-x" value="${anchor.x.toFixed(2)}" />
+              </label>
+              <label class="input-num-wrapper">
+                <span class="axis-tag">Y</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-anchor-y" value="${anchor.y.toFixed(2)}" />
+              </label>
+              <label class="input-num-wrapper">
+                <span class="axis-tag">Z</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-anchor-z" value="${anchor.z.toFixed(2)}" />
+              </label>
+            </div>
+          </div>
+
+          <div class="property-group">
+            <div class="axis-header-row">
+              <span class="property-label">Axis Direction (D)</span>
+              <div class="axis-preset-group">
+                <button id="btn-dir-x" class="axis-preset-btn" type="button" title="Align along X axis (1, 0, 0)">X</button>
+                <button id="btn-dir-y" class="axis-preset-btn" type="button" title="Align along Y axis (0, 1, 0)">Y</button>
+                <button id="btn-dir-z" class="axis-preset-btn" type="button" title="Align along Z axis (0, 0, 1)">Z</button>
+              </div>
+            </div>
+            <div class="input-vec-row">
+              <label class="input-num-wrapper">
+                <span class="axis-tag">X</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-dir-x" value="${dir.x.toFixed(2)}" />
+              </label>
+              <label class="input-num-wrapper">
+                <span class="axis-tag">Y</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-dir-y" value="${dir.y.toFixed(2)}" />
+              </label>
+              <label class="input-num-wrapper">
+                <span class="axis-tag">Z</span>
+                <input type="number" step="0.1" class="transform-input" id="inp-dir-z" value="${dir.z.toFixed(2)}" />
+              </label>
+            </div>
+          </div>
+
+          <div class="property-group">
+            <button id="btn-pick-axis-edge" class="axis-action-btn" type="button" title="Click any edge in 3D scene to set axis">
+              <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="22" y1="12" x2="18" y2="12"></line>
+                <line x1="6" y1="12" x2="2" y2="12"></line>
+                <line x1="12" y1="6" x2="12" y2="2"></line>
+                <line x1="12" y1="22" x2="12" y2="18"></line>
+              </svg>
+              <span id="txt-pick-edge">Pick Axis from Scene Edge</span>
+            </button>
+          </div>
+
+          <div class="property-group">
+            <span class="property-label">Rotate Around Axis</span>
+            <div class="axis-step-row">
+              <button id="btn-rot-step-neg-45" class="axis-step-btn" type="button">-45&deg;</button>
+              <button id="btn-rot-step-neg-15" class="axis-step-btn" type="button">-15&deg;</button>
+              <button id="btn-rot-step-pos-15" class="axis-step-btn" type="button">+15&deg;</button>
+              <button id="btn-rot-step-pos-45" class="axis-step-btn" type="button">+45&deg;</button>
+            </div>
+          </div>
+        </div>
+
+        ${mirrorTelemetryHtml}
       </div>
     `;
 
@@ -171,15 +259,114 @@ export class InspectorPanel {
       });
     }
 
+    const setMode = (mode: RotationAxisMode) => {
+      selected.setRotationAxisMode(mode);
+      if (this.interactionManager) {
+        this.interactionManager.updateGizmoAttachment(selected);
+      }
+      this.syncInputs(selected);
+    };
+
+    this.container.querySelector('#btn-axis-center')?.addEventListener('click', () => setMode('center'));
+    this.container.querySelector('#btn-axis-left')?.addEventListener('click', () => setMode('left_edge'));
+    this.container.querySelector('#btn-axis-right')?.addEventListener('click', () => setMode('right_edge'));
+    this.container.querySelector('#btn-axis-custom')?.addEventListener('click', () => setMode('custom'));
+
+    const btnAnchorToObj = this.container.querySelector('#btn-anchor-to-obj');
+    btnAnchorToObj?.addEventListener('click', () => {
+      selected.setCustomRotationAxis(selected.position, selected.customAxisDirection);
+      if (this.interactionManager) {
+        this.interactionManager.syncAxisProxy(selected);
+      }
+      this.syncInputs(selected);
+    });
+
+    const setDir = (x: number, y: number, z: number) => {
+      selected.setCustomRotationAxis(selected.customAxisAnchor, new THREE.Vector3(x, y, z));
+      if (this.interactionManager) {
+        this.interactionManager.syncAxisProxy(selected);
+      }
+      this.syncInputs(selected);
+    };
+
+    this.container.querySelector('#btn-dir-x')?.addEventListener('click', () => setDir(1, 0, 0));
+    this.container.querySelector('#btn-dir-y')?.addEventListener('click', () => setDir(0, 1, 0));
+    this.container.querySelector('#btn-dir-z')?.addEventListener('click', () => setDir(0, 0, 1));
+
+    const pickEdgeBtn = this.container.querySelector('#btn-pick-axis-edge') as HTMLButtonElement | null;
+    const txtPickEdge = this.container.querySelector('#txt-pick-edge') as HTMLElement | null;
+
+    if (pickEdgeBtn && this.interactionManager) {
+      const im = this.interactionManager;
+      pickEdgeBtn.addEventListener('click', () => {
+        if (this.cancelEdgePicker) {
+          this.cancelEdgePicker();
+          this.cancelEdgePicker = null;
+          pickEdgeBtn.classList.remove('picking-active');
+          if (txtPickEdge) txtPickEdge.textContent = 'Pick Axis from Scene Edge';
+          return;
+        }
+
+        pickEdgeBtn.classList.add('picking-active');
+        if (txtPickEdge) txtPickEdge.textContent = 'Click any edge in 3D scene... (Click to cancel)';
+
+        this.cancelEdgePicker = im.startEdgePicker((anchor, direction) => {
+          this.cancelEdgePicker = null;
+          pickEdgeBtn.classList.remove('picking-active');
+          if (txtPickEdge) txtPickEdge.textContent = 'Pick Axis from Scene Edge';
+
+          selected.setCustomRotationAxis(anchor, direction);
+          selected.setRotationAxisMode('custom');
+          im.syncAxisProxy(selected);
+          this.syncInputs(selected);
+        });
+      });
+    }
+
+    const applyStepRotation = (deg: number) => {
+      const before = captureTransformSnapshot(selected);
+      const axisInfo = selected.getRotationAxis();
+      const rad = (deg * Math.PI) / 180;
+      selected.rotateAroundAxis(axisInfo.anchor, axisInfo.direction, rad);
+      const after = captureTransformSnapshot(selected);
+
+      this.workspaceState.history.push(
+        new TransformCommand(
+          this.workspaceState,
+          selected.id,
+          before,
+          after,
+          `Rotate ${selected.name} by ${deg > 0 ? '+' : ''}${deg}°`
+        )
+      );
+
+      if (this.interactionManager) {
+        this.interactionManager.syncAxisProxy(selected);
+      }
+      this.syncInputs(selected);
+    };
+
+    this.container.querySelector('#btn-rot-step-neg-45')?.addEventListener('click', () => applyStepRotation(-45));
+    this.container.querySelector('#btn-rot-step-neg-15')?.addEventListener('click', () => applyStepRotation(-15));
+    this.container.querySelector('#btn-rot-step-pos-15')?.addEventListener('click', () => applyStepRotation(15));
+    this.container.querySelector('#btn-rot-step-pos-45')?.addEventListener('click', () => applyStepRotation(45));
+
     const inputs = this.container.querySelectorAll<HTMLInputElement>('.transform-input');
     inputs.forEach((input) => {
       input.addEventListener('focus', () => {
         this.isEditingInputField = true;
+        this.activeEditingInputId = input.id;
+        if (!this.inputFocusTransform) {
+          this.inputFocusTransform = captureTransformSnapshot(selected);
+          this.inputFocusAnchor = selected.getRotationAxis().anchor.clone();
+        }
       });
 
       input.addEventListener('blur', () => {
         this.isEditingInputField = false;
-        this.applyInputs(selected);
+        this.commitTransformEdit(selected);
+        this.activeEditingInputId = null;
+        this.inputFocusAnchor = null;
       });
 
       input.addEventListener('keydown', (e) => {
@@ -188,6 +375,32 @@ export class InspectorPanel {
         }
       });
     });
+  }
+
+  private commitTransformEdit(selected: WorkspaceEntity): void {
+    const before = this.inputFocusTransform;
+    this.applyInputs(selected);
+
+    if (before) {
+      const after = captureTransformSnapshot(selected);
+      const posChanged = !this.isVectorEqual(selected.position, before.position);
+      const rotChanged = !this.isEulerEqual(selected.rotation, before.rotation);
+      const scaleChanged = !this.isVectorEqual(selected.scale, before.scale);
+
+      if (posChanged || rotChanged || scaleChanged) {
+        this.workspaceState.history.push(
+          new TransformCommand(
+            this.workspaceState,
+            selected.id,
+            before,
+            after,
+            `Edit ${selected.name} transform`
+          )
+        );
+      }
+      this.inputFocusTransform = null;
+      this.inputFocusAnchor = null;
+    }
   }
 
   private applyInputs(selected: WorkspaceEntity): void {
@@ -205,25 +418,90 @@ export class InspectorPanel {
 
     const degToRad = (d: number) => (d * Math.PI) / 180;
 
-    const newPos = new THREE.Vector3(
-      Number.isFinite(posX) ? posX : selected.position.x,
-      Number.isFinite(posY) ? posY : selected.position.y,
-      Number.isFinite(posZ) ? posZ : selected.position.z
-    );
+    const isRotEdit = Boolean(this.activeEditingInputId?.startsWith('inp-rot'));
+    const isPosEdit = Boolean(this.activeEditingInputId?.startsWith('inp-pos'));
+    const isAnchorEdit = Boolean(this.activeEditingInputId?.startsWith('inp-anchor'));
+    const isDirEdit = Boolean(this.activeEditingInputId?.startsWith('inp-dir'));
+
+    const basePos = this.inputFocusTransform
+      ? new THREE.Vector3(this.inputFocusTransform.position.x, this.inputFocusTransform.position.y, this.inputFocusTransform.position.z)
+      : selected.position.clone();
+    const baseRot = this.inputFocusTransform
+      ? new THREE.Euler(this.inputFocusTransform.rotation.x, this.inputFocusTransform.rotation.y, this.inputFocusTransform.rotation.z, selected.rotation.order)
+      : selected.rotation.clone();
+    const baseScale = this.inputFocusTransform
+      ? new THREE.Vector3(this.inputFocusTransform.scale.x, this.inputFocusTransform.scale.y, this.inputFocusTransform.scale.z)
+      : selected.scale.clone();
 
     const newRot = new THREE.Euler(
-      Number.isFinite(rotX) ? degToRad(rotX) : selected.rotation.x,
-      Number.isFinite(rotY) ? degToRad(rotY) : selected.rotation.y,
-      Number.isFinite(rotZ) ? degToRad(rotZ) : selected.rotation.z
+      Number.isFinite(rotX) ? degToRad(rotX) : baseRot.x,
+      Number.isFinite(rotY) ? degToRad(rotY) : baseRot.y,
+      Number.isFinite(rotZ) ? degToRad(rotZ) : baseRot.z
     );
 
     const newScale = new THREE.Vector3(
-      Number.isFinite(scaleX) ? scaleX : selected.scale.x,
-      Number.isFinite(scaleY) ? scaleY : selected.scale.y,
-      Number.isFinite(scaleZ) ? scaleZ : selected.scale.z
+      Number.isFinite(scaleX) ? scaleX : baseScale.x,
+      Number.isFinite(scaleY) ? scaleY : baseScale.y,
+      Number.isFinite(scaleZ) ? scaleZ : baseScale.z
     );
 
-    selected.setTransform(newPos, newRot, newScale);
+    let finalPos = basePos.clone();
+    if (isPosEdit) {
+      finalPos.set(
+        Number.isFinite(posX) ? posX : basePos.x,
+        Number.isFinite(posY) ? posY : basePos.y,
+        Number.isFinite(posZ) ? posZ : basePos.z
+      );
+    } else if (isRotEdit || (!isPosEdit && !this.isEulerEqual(newRot, baseRot))) {
+      if (selected.rotationAxisMode !== 'center') {
+        const anchor = this.inputFocusAnchor ?? selected.getRotationAxis().anchor;
+
+        if (selected instanceof Mirror && (selected.rotationAxisMode === 'left_edge' || selected.rotationAxisMode === 'right_edge')) {
+          const edgeOffset = selected.getStaticEdgeOffset();
+          const qNew = new THREE.Quaternion().setFromEuler(newRot);
+          finalPos = anchor.clone().sub(edgeOffset.clone().applyQuaternion(qNew));
+        } else {
+          const qOld = new THREE.Quaternion().setFromEuler(baseRot);
+          const qNew = new THREE.Quaternion().setFromEuler(newRot);
+          const deltaQ = qNew.clone().multiply(qOld.clone().invert());
+
+          const v = basePos.clone().sub(anchor);
+          v.applyQuaternion(deltaQ);
+          finalPos = anchor.clone().add(v);
+        }
+
+        const elX = this.container.querySelector<HTMLInputElement>('#inp-pos-x');
+        const elY = this.container.querySelector<HTMLInputElement>('#inp-pos-y');
+        const elZ = this.container.querySelector<HTMLInputElement>('#inp-pos-z');
+        if (elX) elX.value = finalPos.x.toFixed(2);
+        if (elY) elY.value = finalPos.y.toFixed(2);
+        if (elZ) elZ.value = finalPos.z.toFixed(2);
+      }
+    }
+
+    selected.setTransform(finalPos, newRot, newScale);
+
+    if (selected.rotationAxisMode === 'custom' && (isAnchorEdit || isDirEdit)) {
+      const anchorX = parseFloat((this.container.querySelector('#inp-anchor-x') as HTMLInputElement)?.value ?? '0');
+      const anchorY = parseFloat((this.container.querySelector('#inp-anchor-y') as HTMLInputElement)?.value ?? '0');
+      const anchorZ = parseFloat((this.container.querySelector('#inp-anchor-z') as HTMLInputElement)?.value ?? '0');
+
+      const dirX = parseFloat((this.container.querySelector('#inp-dir-x') as HTMLInputElement)?.value ?? '0');
+      const dirY = parseFloat((this.container.querySelector('#inp-dir-y') as HTMLInputElement)?.value ?? '1');
+      const dirZ = parseFloat((this.container.querySelector('#inp-dir-z') as HTMLInputElement)?.value ?? '0');
+
+      if (Number.isFinite(anchorX) && Number.isFinite(anchorY) && Number.isFinite(anchorZ)) {
+        const dirVec = new THREE.Vector3(
+          Number.isFinite(dirX) ? dirX : 0,
+          Number.isFinite(dirY) ? dirY : 1,
+          Number.isFinite(dirZ) ? dirZ : 0
+        );
+        selected.setCustomRotationAxis(new THREE.Vector3(anchorX, anchorY, anchorZ), dirVec);
+        if (this.interactionManager) {
+          this.interactionManager.syncAxisProxy(selected);
+        }
+      }
+    }
   }
 
   private syncInputs(entity: WorkspaceEntity): void {
@@ -250,6 +528,31 @@ export class InspectorPanel {
     updateVal('inp-scale-y', entity.scale.y.toFixed(2));
     updateVal('inp-scale-z', entity.scale.z.toFixed(2));
 
+    const axisInfo = entity.getRotationAxis();
+    updateVal('inp-anchor-x', axisInfo.anchor.x.toFixed(2));
+    updateVal('inp-anchor-y', axisInfo.anchor.y.toFixed(2));
+    updateVal('inp-anchor-z', axisInfo.anchor.z.toFixed(2));
+
+    updateVal('inp-dir-x', axisInfo.direction.x.toFixed(2));
+    updateVal('inp-dir-y', axisInfo.direction.y.toFixed(2));
+    updateVal('inp-dir-z', axisInfo.direction.z.toFixed(2));
+
+    const mode = entity.rotationAxisMode;
+    const btnCenter = this.container.querySelector('#btn-axis-center');
+    const btnLeft = this.container.querySelector('#btn-axis-left');
+    const btnRight = this.container.querySelector('#btn-axis-right');
+    const btnCustom = this.container.querySelector('#btn-axis-custom');
+
+    btnCenter?.classList.toggle('active', mode === 'center');
+    btnLeft?.classList.toggle('active', mode === 'left_edge');
+    btnRight?.classList.toggle('active', mode === 'right_edge');
+    btnCustom?.classList.toggle('active', mode === 'custom');
+
+    const customControls = this.container.querySelector('#custom-axis-controls');
+    if (customControls) {
+      customControls.classList.toggle('hidden', mode !== 'custom');
+    }
+
     if (entity instanceof Mirror) {
       const normal = entity.getWorldNormal();
       const plane = entity.getPlane();
@@ -266,5 +569,13 @@ export class InspectorPanel {
         elPlane.textContent = `${normal.x.toFixed(2)}x + ${normal.y.toFixed(2)}y + ${normal.z.toFixed(2)}z + ${plane.constant.toFixed(2)} = 0`;
       }
     }
+  }
+
+  private isVectorEqual(a: THREE.Vector3, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
+    return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
+  }
+
+  private isEulerEqual(a: THREE.Euler, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
+    return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
   }
 }

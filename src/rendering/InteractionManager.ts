@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { WorkspaceState } from '../core/state/WorkspaceState';
+import { WorkspaceEntity, RotationAxisMode } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
 import { ReferenceObject } from '../core/models/ReferenceObject';
+import { TransformCommand, captureTransformSnapshot, TransformSnapshot } from '../core/history/Command';
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
 
@@ -12,6 +14,7 @@ export interface IEntityView {
   mesh: THREE.Mesh;
   setSelected(selected: boolean): void;
   syncToModel(): void;
+  syncFromModel(): void;
   rebuildFromVertices?: () => void;
   setVertexEditMode?: (enabled: boolean) => void;
   setSelectedVertexIndex?: (index: number | null) => void;
@@ -50,17 +53,31 @@ export class InteractionManager {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private readonly transformControls: TransformControls;
+  private readonly axisProxy: THREE.Object3D;
+  private readonly fixedAnchorPoint = new THREE.Vector3();
+  private readonly dragStartEntityPosition = new THREE.Vector3();
+  private readonly dragStartEntityRotation = new THREE.Euler();
+  private readonly dragStartProxyQuaternion = new THREE.Quaternion();
+
+  private readonly axisVisualizerGroup: THREE.Group;
+  private readonly axisLine: THREE.Line;
+  private readonly axisAnchorDot: THREE.Mesh;
 
   private pointerDownCoord = { x: 0, y: 0 };
   private activeTransformMode: TransformMode = 'translate';
   private isGizmoDragging = false;
   private isVertexEditMode = false;
+  private isUsingAxisProxy = false;
   private snapEnabled = false;
   private translationSnapStep = 0.5;
   private rotationSnapStep = (15 * Math.PI) / 180;
 
   private scaleAnchorState: ScaleAnchorState | null = null;
   private activeVertexHandle: THREE.Mesh | null = null;
+  private dragStartTransform: TransformSnapshot | null = null;
+
+  private isPickingEdge = false;
+  private edgePickCallback: ((anchor: THREE.Vector3, direction: THREE.Vector3) => void) | null = null;
 
   private readonly modeChangeListeners = new Set<(mode: TransformMode) => void>();
   private readonly vertexModeListeners = new Set<(enabled: boolean) => void>();
@@ -82,6 +99,40 @@ export class InteractionManager {
     const transformHelper = this.transformControls.getHelper();
     this.scene.add(transformHelper);
 
+    this.axisProxy = new THREE.Object3D();
+    this.axisProxy.name = 'RotationAxisProxyObject';
+    this.scene.add(this.axisProxy);
+
+    // 3D Axis Visualizer
+    this.axisVisualizerGroup = new THREE.Group();
+    this.axisVisualizerGroup.name = 'RotationAxisVisualizer';
+    this.scene.add(this.axisVisualizerGroup);
+
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, -15, 0),
+      new THREE.Vector3(0, 15, 0)
+    ]);
+    const lineMat = new THREE.LineDashedMaterial({
+      color: 0x38bdf8,
+      dashSize: 0.35,
+      gapSize: 0.18,
+      transparent: true,
+      opacity: 0.85,
+      depthTest: false
+    });
+    this.axisLine = new THREE.Line(lineGeo, lineMat);
+    this.axisLine.computeLineDistances();
+    this.axisVisualizerGroup.add(this.axisLine);
+
+    const dotGeo = new THREE.SphereGeometry(0.065, 12, 12);
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      depthTest: false
+    });
+    this.axisAnchorDot = new THREE.Mesh(dotGeo, dotMat);
+    this.axisVisualizerGroup.add(this.axisAnchorDot);
+    this.axisVisualizerGroup.visible = false;
+
     this.setupEventListeners();
     this.bindStateEvents();
   }
@@ -97,10 +148,61 @@ export class InteractionManager {
       this.isGizmoDragging = isDragging;
       this.orbitControls.enabled = !isDragging;
 
-      if (isDragging && this.activeTransformMode === 'scale' && !this.activeVertexHandle) {
-        this.initScaleAnchor();
-      } else if (!isDragging && this.scaleAnchorState) {
-        this.finalizeScaleAnchor();
+      const selected = this.workspaceState.getSelectedEntity();
+
+      if (isDragging) {
+        if (selected) {
+          this.dragStartTransform = captureTransformSnapshot(selected);
+          this.dragStartEntityPosition.copy(selected.position);
+          this.dragStartEntityRotation.copy(selected.rotation);
+          this.dragStartProxyQuaternion.copy(this.axisProxy.quaternion);
+
+          const axisInfo = selected.getRotationAxis();
+          this.fixedAnchorPoint.copy(axisInfo.anchor);
+        }
+        if (this.activeTransformMode === 'scale' && !this.activeVertexHandle) {
+          this.initScaleAnchor();
+        }
+      } else {
+        if (this.scaleAnchorState) {
+          this.finalizeScaleAnchor();
+        }
+
+        if (selected && this.dragStartTransform) {
+          const currentTransform = captureTransformSnapshot(selected);
+          const posChanged = !this.isVectorEqual(selected.position, this.dragStartTransform.position);
+          const rotChanged = !this.isEulerEqual(selected.rotation, this.dragStartTransform.rotation);
+          const scaleChanged = !this.isVectorEqual(selected.scale, this.dragStartTransform.scale);
+          const vertsChanged = selected instanceof Mirror && this.dragStartTransform.localVertices
+            ? !this.areVerticesEqual(selected.localVertices, this.dragStartTransform.localVertices)
+            : false;
+
+          if (posChanged || rotChanged || scaleChanged || vertsChanged) {
+            if (this.activeTransformMode === 'translate' && selected instanceof Mirror) {
+              if (selected.rotationAxisMode === 'left_edge' || selected.rotationAxisMode === 'right_edge') {
+                selected.customAxisAnchor.copy(selected.getHingeWorldPosition());
+              }
+            }
+
+            this.workspaceState.history.push(
+              new TransformCommand(
+                this.workspaceState,
+                selected.id,
+                this.dragStartTransform,
+                currentTransform,
+                `Transform ${selected.name}`
+              )
+            );
+          }
+          this.dragStartTransform = null;
+        }
+
+        if (selected) {
+          const axisInfo = selected.getRotationAxis();
+          if (axisInfo.isCustom) {
+            this.syncAxisProxy(selected);
+          }
+        }
       }
     });
 
@@ -133,20 +235,88 @@ export class InteractionManager {
               return;
             }
           }
-          this.transformControls.attach(view.group);
+          this.updateGizmoAttachment(selectedEntity);
           return;
         }
       }
 
       this.transformControls.detach();
+      this.axisVisualizerGroup.visible = false;
+    });
+
+    this.workspaceState.onEntityUpdated((entity) => {
+      const selected = this.workspaceState.getSelectedEntity();
+      if (selected && selected.id === entity.id) {
+        const view = this.getViewByEntityId(entity.id);
+        if (view) {
+          view.syncFromModel();
+          const axisInfo = entity.getRotationAxis();
+          if (axisInfo.isCustom) {
+            this.syncAxisProxy(entity);
+          } else {
+            this.axisVisualizerGroup.visible = false;
+          }
+        }
+      }
     });
 
     this.workspaceState.onEntityRemoved((removedId) => {
       if (this.workspaceState.getSelectedEntityId() === removedId) {
         this.activeVertexHandle = null;
         this.transformControls.detach();
+        this.axisVisualizerGroup.visible = false;
       }
     });
+  }
+
+  public updateGizmoAttachment(entity: WorkspaceEntity): void {
+    const view = this.getViewByEntityId(entity.id);
+    if (!view) return;
+
+    const axisInfo = entity.getRotationAxis();
+    if (axisInfo.isCustom && this.activeTransformMode === 'rotate') {
+      this.isUsingAxisProxy = true;
+      this.syncAxisProxy(entity);
+      this.transformControls.attach(this.axisProxy);
+    } else {
+      this.isUsingAxisProxy = false;
+      this.transformControls.attach(view.group);
+      this.updateAxisVisualizer(entity);
+    }
+  }
+
+  public syncAxisProxy(entity: WorkspaceEntity): void {
+    const axisInfo = entity.getRotationAxis();
+    this.axisProxy.position.copy(axisInfo.anchor);
+
+    const defaultY = new THREE.Vector3(0, 1, 0);
+    const quat = new THREE.Quaternion().setFromUnitVectors(defaultY, axisInfo.direction);
+    this.axisProxy.quaternion.copy(quat);
+    this.fixedAnchorPoint.copy(axisInfo.anchor);
+
+    this.updateAxisVisualizer(entity);
+  }
+
+  private updateAxisVisualizer(entity: WorkspaceEntity): void {
+    const axisInfo = entity.getRotationAxis();
+    if (!axisInfo.isCustom) {
+      this.axisVisualizerGroup.visible = false;
+      return;
+    }
+
+    this.axisVisualizerGroup.visible = true;
+    const p1 = axisInfo.anchor.clone().addScaledVector(axisInfo.direction, -15);
+    const p2 = axisInfo.anchor.clone().addScaledVector(axisInfo.direction, 15);
+
+    const positions = new Float32Array([
+      p1.x, p1.y, p1.z,
+      p2.x, p2.y, p2.z
+    ]);
+    this.axisLine.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.axisLine.geometry.computeBoundingSphere();
+    this.axisLine.computeLineDistances();
+
+    this.axisAnchorDot.position.copy(axisInfo.anchor);
   }
 
   public setVertexEditMode(enabled: boolean): void {
@@ -168,7 +338,7 @@ export class InteractionManager {
           if (view.setSelectedVertexIndex) {
             view.setSelectedVertexIndex(null);
           }
-          this.transformControls.attach(view.group);
+          this.updateGizmoAttachment(selected);
         }
       }
     } else if (enabled) {
@@ -224,20 +394,16 @@ export class InteractionManager {
     const view = this.getViewByEntityId(selected.id);
     if (!view) return;
 
-    // Handle vertex position drag in Vertex Edit Mode
     if (this.isVertexEditMode && this.activeVertexHandle && selected instanceof Mirror) {
       const vertexIndex = this.activeVertexHandle.userData.vertexIndex as number;
 
-      // Apply snap if active
       if (this.snapEnabled) {
         this.activeVertexHandle.position.x = Math.round(this.activeVertexHandle.position.x / 0.25) * 0.25;
         this.activeVertexHandle.position.y = Math.round(this.activeVertexHandle.position.y / 0.25) * 0.25;
-        this.activeVertexHandle.position.z = 0; // maintain coplanar sheet
+        this.activeVertexHandle.position.z = 0;
       }
 
-      // Check corner-to-corner snapping with other mirrors
       this.applyVertexCornerSnapping(selected, this.activeVertexHandle.position);
-
       selected.updateVertex(vertexIndex, this.activeVertexHandle.position);
       if (view.rebuildFromVertices) {
         view.rebuildFromVertices();
@@ -245,7 +411,26 @@ export class InteractionManager {
       return;
     }
 
-    // Unilateral scaling in Object Mode
+    if (this.isUsingAxisProxy && this.activeTransformMode === 'rotate') {
+      const deltaQuat = this.axisProxy.quaternion.clone().multiply(this.dragStartProxyQuaternion.clone().invert());
+
+      // Arbitrary-axis matrix conjugation around line (fixedAnchorPoint, axisDir)
+      const v = this.dragStartEntityPosition.clone().sub(this.fixedAnchorPoint);
+      v.applyQuaternion(deltaQuat);
+      const newPos = this.fixedAnchorPoint.clone().add(v);
+
+      const startQuat = new THREE.Quaternion().setFromEuler(this.dragStartEntityRotation);
+      const newQuat = deltaQuat.clone().multiply(startQuat);
+      const newEuler = new THREE.Euler().setFromQuaternion(newQuat, selected.rotation.order);
+
+      selected.position.copy(newPos);
+      selected.rotation.copy(newEuler);
+      view.group.position.copy(newPos);
+      view.group.rotation.copy(newEuler);
+      selected.notifyChanged();
+      return;
+    }
+
     if (this.isGizmoDragging && this.activeTransformMode === 'scale' && this.scaleAnchorState) {
       const axis = (this.transformControls as unknown as { axis: string | null }).axis ?? 'XYZ';
       const startScale = this.scaleAnchorState.startScale;
@@ -257,15 +442,13 @@ export class InteractionManager {
       if (selected instanceof Mirror && this.scaleAnchorState.startVertices && this.scaleAnchorState.bounds) {
         const b = this.scaleAnchorState.bounds;
         const newVertices: THREE.Vector3[] = [];
-
         const affectsX = axis.search('X') !== -1 || axis === 'XYZ';
         const affectsY = axis.search('Y') !== -1 || axis === 'XYZ';
 
         for (const v0 of this.scaleAnchorState.startVertices) {
           const newX = affectsX ? b.minX + (v0.x - b.minX) * sx : v0.x;
           const newY = affectsY ? b.minY + (v0.y - b.minY) * sy : v0.y;
-          const newZ = v0.z;
-          newVertices.push(new THREE.Vector3(newX, newY, newZ));
+          newVertices.push(new THREE.Vector3(newX, newY, v0.z));
         }
 
         selected.setLocalVertices(newVertices);
@@ -306,6 +489,63 @@ export class InteractionManager {
     }
 
     view.syncToModel();
+
+    if (this.isGizmoDragging && this.activeTransformMode === 'translate' && selected instanceof Mirror) {
+      this.applyMirrorAdjacencySnapping(selected, view.group);
+    }
+  }
+
+  private applyMirrorAdjacencySnapping(currentMirror: Mirror, group: THREE.Group): void {
+    const currentVerts = currentMirror.getWorldVertices();
+    const snapThreshold = 0.35;
+
+    const currentEdgeMidpoints = [
+      new THREE.Vector3().addVectors(currentVerts[0], currentVerts[3]).multiplyScalar(0.5),
+      new THREE.Vector3().addVectors(currentVerts[1], currentVerts[2]).multiplyScalar(0.5),
+      new THREE.Vector3().addVectors(currentVerts[2], currentVerts[3]).multiplyScalar(0.5),
+      new THREE.Vector3().addVectors(currentVerts[0], currentVerts[1]).multiplyScalar(0.5)
+    ];
+
+    let bestDelta: THREE.Vector3 | null = null;
+    let bestDist = snapThreshold;
+
+    for (const entity of this.workspaceState.getAllEntities()) {
+      if (!(entity instanceof Mirror) || entity.id === currentMirror.id) continue;
+
+      const otherVerts = entity.getWorldVertices();
+      const otherEdgeMidpoints = [
+        new THREE.Vector3().addVectors(otherVerts[0], otherVerts[3]).multiplyScalar(0.5),
+        new THREE.Vector3().addVectors(otherVerts[1], otherVerts[2]).multiplyScalar(0.5),
+        new THREE.Vector3().addVectors(otherVerts[2], otherVerts[3]).multiplyScalar(0.5),
+        new THREE.Vector3().addVectors(otherVerts[0], otherVerts[1]).multiplyScalar(0.5)
+      ];
+
+      for (const myEdge of currentEdgeMidpoints) {
+        for (const otherEdge of otherEdgeMidpoints) {
+          const d = myEdge.distanceTo(otherEdge);
+          if (d < bestDist) {
+            bestDist = d;
+            bestDelta = new THREE.Vector3().subVectors(otherEdge, myEdge);
+          }
+        }
+      }
+
+      for (const myVert of currentVerts) {
+        for (const otherVert of otherVerts) {
+          const d = myVert.distanceTo(otherVert);
+          if (d < bestDist) {
+            bestDist = d;
+            bestDelta = new THREE.Vector3().subVectors(otherVert, myVert);
+          }
+        }
+      }
+    }
+
+    if (bestDelta) {
+      group.position.add(bestDelta);
+      currentMirror.position.copy(group.position);
+      currentMirror.notifyChanged();
+    }
   }
 
   private applyVertexCornerSnapping(currentMirror: Mirror, localPos: THREE.Vector3): void {
@@ -313,7 +553,7 @@ export class InteractionManager {
 
     const currentMatrix = currentMirror.getMatrix();
     const currentWorldPos = localPos.clone().applyMatrix4(currentMatrix);
-    const snapThreshold = 0.2; // 20cm magnetic threshold
+    const snapThreshold = 0.2;
 
     for (const entity of this.workspaceState.getAllEntities()) {
       if (!(entity instanceof Mirror) || entity.id === currentMirror.id) continue;
@@ -321,7 +561,6 @@ export class InteractionManager {
       const otherWorldVerts = entity.getWorldVertices();
       for (const otherWorldV of otherWorldVerts) {
         if (currentWorldPos.distanceTo(otherWorldV) < snapThreshold) {
-          // Snap world pos to other mirror's vertex, then convert back to local pos
           const invMatrix = currentMatrix.clone().invert();
           const snappedLocal = otherWorldV.clone().applyMatrix4(invMatrix);
           localPos.x = snappedLocal.x;
@@ -405,9 +644,19 @@ export class InteractionManager {
 
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
+    if (this.isPickingEdge && this.edgePickCallback) {
+      const pickedEdge = this.findClosestEdgeToRay(this.raycaster.ray);
+      if (pickedEdge) {
+        const cb = this.edgePickCallback;
+        this.isPickingEdge = false;
+        this.edgePickCallback = null;
+        cb(pickedEdge.midpoint, pickedEdge.direction);
+        return;
+      }
+    }
+
     const selected = this.workspaceState.getSelectedEntity();
 
-    // In Vertex Edit Mode: prioritize clicking vertex handles
     if (this.isVertexEditMode && selected instanceof Mirror) {
       const view = this.getViewByEntityId(selected.id);
       if (view && view.vertexHandles && view.vertexHandles.length > 0) {
@@ -423,7 +672,6 @@ export class InteractionManager {
       }
     }
 
-    // Object mode raycasting
     const meshes: THREE.Mesh[] = [];
     for (const view of this.getAllViews()) {
       meshes.push(view.mesh);
@@ -447,6 +695,23 @@ export class InteractionManager {
       return;
     }
 
+    const isCtrlOrCmd = event.ctrlKey || event.metaKey;
+
+    if (isCtrlOrCmd && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+      event.preventDefault();
+      this.workspaceState.history.undo();
+      return;
+    }
+
+    if (
+      (isCtrlOrCmd && event.key.toLowerCase() === 'y') ||
+      (isCtrlOrCmd && event.shiftKey && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y'))
+    ) {
+      event.preventDefault();
+      this.workspaceState.history.redo();
+      return;
+    }
+
     const key = event.key.toLowerCase();
 
     if (key === 't') {
@@ -455,12 +720,32 @@ export class InteractionManager {
       this.setTransformMode('rotate');
     } else if (key === 'g') {
       this.setTransformMode('scale');
+    } else if (key === 'h') {
+      const selected = this.workspaceState.getSelectedEntity();
+      if (selected) {
+        if (selected instanceof Mirror) {
+          const nextMode: Record<RotationAxisMode, RotationAxisMode> = {
+            center: 'left_edge',
+            left_edge: 'right_edge',
+            right_edge: 'custom',
+            custom: 'center'
+          };
+          const next = nextMode[selected.rotationAxisMode] ?? 'center';
+          selected.setRotationAxisMode(next);
+        } else {
+          selected.setRotationAxisMode(selected.rotationAxisMode === 'custom' ? 'center' : 'custom');
+        }
+        this.updateGizmoAttachment(selected);
+      }
     } else if (key === 'v') {
       this.setVertexEditMode(!this.isVertexEditMode);
     } else if (key === 'x') {
       this.setSnapping(!this.snapEnabled);
     } else if (key === 'escape') {
-      if (this.isVertexEditMode) {
+      if (this.isPickingEdge) {
+        this.isPickingEdge = false;
+        this.edgePickCallback = null;
+      } else if (this.isVertexEditMode) {
         this.setVertexEditMode(false);
       } else {
         this.workspaceState.selectEntity(null);
@@ -473,9 +758,89 @@ export class InteractionManager {
     }
   };
 
+  public startEdgePicker(callback: (anchor: THREE.Vector3, direction: THREE.Vector3) => void): () => void {
+    this.isPickingEdge = true;
+    this.edgePickCallback = callback;
+    return () => {
+      this.isPickingEdge = false;
+      this.edgePickCallback = null;
+    };
+  }
+
+  public isEdgePickerActive(): boolean {
+    return this.isPickingEdge;
+  }
+
+  public findClosestEdgeToRay(ray: THREE.Ray): { midpoint: THREE.Vector3; direction: THREE.Vector3 } | null {
+    let bestDistSq = Infinity;
+    let bestA: THREE.Vector3 | null = null;
+    let bestB: THREE.Vector3 | null = null;
+
+    for (const entity of this.workspaceState.getAllEntities()) {
+      if (entity instanceof Mirror) {
+        const verts = entity.getWorldVertices();
+        const n = verts.length;
+        for (let i = 0; i < n; i++) {
+          const a = verts[i];
+          const b = verts[(i + 1) % n];
+          const distSq = ray.distanceSqToSegment(a, b);
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestA = a;
+            bestB = b;
+          }
+        }
+      } else if (entity instanceof ReferenceObject) {
+        const half = new THREE.Vector3(0.5, 0.5, 0.5).multiply(entity.scale);
+        const localCorners = [
+          new THREE.Vector3(-half.x, -half.y, -half.z),
+          new THREE.Vector3(half.x, -half.y, -half.z),
+          new THREE.Vector3(half.x, half.y, -half.z),
+          new THREE.Vector3(-half.x, half.y, -half.z),
+          new THREE.Vector3(-half.x, -half.y, half.z),
+          new THREE.Vector3(half.x, -half.y, half.z),
+          new THREE.Vector3(half.x, half.y, half.z),
+          new THREE.Vector3(-half.x, half.y, half.z)
+        ];
+        const quat = new THREE.Quaternion().setFromEuler(entity.rotation);
+        const worldCorners = localCorners.map((c) => c.clone().applyQuaternion(quat).add(entity.position));
+
+        const edgePairs = [
+          [0, 1], [1, 2], [2, 3], [3, 0],
+          [4, 5], [5, 6], [6, 7], [7, 4],
+          [0, 4], [1, 5], [2, 6], [3, 7]
+        ];
+
+        for (const [i0, i1] of edgePairs) {
+          const a = worldCorners[i0];
+          const b = worldCorners[i1];
+          const distSq = ray.distanceSqToSegment(a, b);
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestA = a;
+            bestB = b;
+          }
+        }
+      }
+    }
+
+    if (bestA && bestB && bestDistSq < 1.0) {
+      const midpoint = new THREE.Vector3().addVectors(bestA, bestB).multiplyScalar(0.5);
+      const direction = new THREE.Vector3().subVectors(bestB, bestA).normalize();
+      return { midpoint, direction };
+    }
+
+    return null;
+  }
+
   public setTransformMode(mode: TransformMode): void {
     this.activeTransformMode = mode;
     this.transformControls.setMode(mode);
+
+    const selected = this.workspaceState.getSelectedEntity();
+    if (selected && !this.activeVertexHandle) {
+      this.updateGizmoAttachment(selected);
+    }
 
     for (const listener of this.modeChangeListeners) {
       listener(mode);
@@ -499,6 +864,22 @@ export class InteractionManager {
   public onSnappingChange(listener: (enabled: boolean) => void): () => void {
     this.snapChangeListeners.add(listener);
     return () => this.snapChangeListeners.delete(listener);
+  }
+
+  private isVectorEqual(a: THREE.Vector3, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
+    return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
+  }
+
+  private isEulerEqual(a: THREE.Euler, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
+    return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
+  }
+
+  private areVerticesEqual(a: THREE.Vector3[], b: { x: number; y: number; z: number }[], eps = 1e-4): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!this.isVectorEqual(a[i], b[i], eps)) return false;
+    }
+    return true;
   }
 
   public dispose(): void {

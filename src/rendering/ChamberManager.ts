@@ -79,7 +79,7 @@ export class ChamberManager {
   }
 
   public setMaxDepth(depth: number): void {
-    const clamped = Math.max(1, Math.min(3, Math.round(depth)));
+    const clamped = Math.max(1, Math.min(4, Math.round(depth)));
     if (this.maxDepth === clamped) return;
     this.maxDepth = clamped;
 
@@ -166,10 +166,10 @@ export class ChamberManager {
       const reflectedRotMatrix = refMatrix.clone().multiply(nodeMatrix).multiply(refMatrix);
       const reflectedQuat = new THREE.Quaternion().setFromRotationMatrix(reflectedRotMatrix);
 
-      // Depth attenuation for optical realism
-      const depthAlphaMultiplier = Math.pow(0.72, node.depth);
-      const baseOpacity = isOptical ? 0.75 : 0.45;
-      const opacity = baseOpacity * depthAlphaMultiplier;
+      // Optical attenuation formula scaling smoothly to depth 4: 0.45 * Math.pow(0.65, depth - 1)
+      const depthDecay = Math.pow(0.65, nextDepth - 1);
+      const baseOpacity = isOptical ? 0.70 : 0.45;
+      const opacity = baseOpacity * depthDecay;
 
       const isCube = node.sourceObj.shape === 'cube';
       const ghostGeo = isCube ? this.boxGeo : this.sphereGeo;
@@ -181,7 +181,7 @@ export class ChamberManager {
         roughness: 0.2,
         metalness: 0.15,
         emissive: isOptical ? 0x071e3d : 0x0284c7,
-        emissiveIntensity: 0.25 * depthAlphaMultiplier,
+        emissiveIntensity: (isOptical ? 0.25 : 0.18) * depthDecay,
         depthTest: !isOptical,
         stencilWrite: isOptical,
         stencilWriteMask: 0x00,
@@ -200,7 +200,7 @@ export class ChamberManager {
       const outlineMat = new THREE.LineBasicMaterial({
         color: 0x38bdf8,
         transparent: true,
-        opacity: (isOptical ? 0.8 : 0.5) * depthAlphaMultiplier,
+        opacity: (isOptical ? 0.75 : 0.45) * depthDecay,
         depthTest: !isOptical,
         stencilWrite: isOptical,
         stencilWriteMask: 0x00,

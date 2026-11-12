@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { WorkspaceEntity } from './Entity';
+import { WorkspaceEntity, RotationAxisMode, ActiveRotationAxis, rotateEntityAroundAxis } from './Entity';
+
+export type HingeAxis = 'center' | 'left' | 'right';
 
 export interface MirrorConfig {
   id?: string;
@@ -9,13 +11,13 @@ export interface MirrorConfig {
   rotation?: THREE.Euler;
   scale?: THREE.Vector3;
   zeroThickness?: boolean;
+  hingeAxis?: HingeAxis;
+  rotationAxisMode?: RotationAxisMode;
+  customAxisAnchor?: THREE.Vector3;
+  customAxisDirection?: THREE.Vector3;
+  bundleId?: string;
 }
 
-/**
- * Pure mathematical representation of a planar mirror.
- * Separated from Three.js scene/rendering objects to support future vertex manipulation,
- * snapping topologies, and virtual chamber reflection trees.
- */
 export class Mirror implements WorkspaceEntity {
   public readonly kind = 'mirror' as const;
   public readonly id: string;
@@ -25,6 +27,11 @@ export class Mirror implements WorkspaceEntity {
   public readonly rotation: THREE.Euler;
   public readonly scale: THREE.Vector3;
   public zeroThickness: boolean;
+  public hingeAxis: HingeAxis;
+  public rotationAxisMode: RotationAxisMode;
+  public customAxisAnchor: THREE.Vector3;
+  public customAxisDirection: THREE.Vector3;
+  public bundleId?: string;
 
   private readonly updateListeners: Set<() => void> = new Set();
 
@@ -32,7 +39,6 @@ export class Mirror implements WorkspaceEntity {
     this.id = config.id ?? (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `mirror_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     this.name = config.name ?? 'Mirror';
 
-    // Default to a 2x2 meter square centered on local XY plane with normal facing +Z
     this.localVertices = config.localVertices ?? [
       new THREE.Vector3(-1, -1, 0),
       new THREE.Vector3(1, -1, 0),
@@ -44,11 +50,23 @@ export class Mirror implements WorkspaceEntity {
     this.rotation = config.rotation ? config.rotation.clone() : new THREE.Euler(0, 0, 0);
     this.scale = config.scale ? config.scale.clone() : new THREE.Vector3(1, 1, 1);
     this.zeroThickness = config.zeroThickness ?? true;
+
+    if (config.rotationAxisMode) {
+      this.rotationAxisMode = config.rotationAxisMode;
+      this.hingeAxis = config.rotationAxisMode === 'left_edge' ? 'left' : config.rotationAxisMode === 'right_edge' ? 'right' : 'center';
+    } else if (config.hingeAxis && config.hingeAxis !== 'center') {
+      this.hingeAxis = config.hingeAxis;
+      this.rotationAxisMode = config.hingeAxis === 'left' ? 'left_edge' : 'right_edge';
+    } else {
+      this.hingeAxis = 'center';
+      this.rotationAxisMode = 'center';
+    }
+
+    this.customAxisAnchor = config.customAxisAnchor ? config.customAxisAnchor.clone() : this.position.clone();
+    this.customAxisDirection = config.customAxisDirection ? config.customAxisDirection.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    this.bundleId = config.bundleId;
   }
 
-  /**
-   * Subscribe to model state mutations.
-   */
   public subscribe(listener: () => void): () => void {
     this.updateListeners.add(listener);
     return () => this.updateListeners.delete(listener);
@@ -60,18 +78,107 @@ export class Mirror implements WorkspaceEntity {
     }
   }
 
-  /**
-   * Sets zero-thickness state.
-   */
   public setZeroThickness(active: boolean): void {
     if (this.zeroThickness === active) return;
     this.zeroThickness = active;
     this.notifyChanged();
   }
 
-  /**
-   * Computes the 4x4 affine transformation matrix of the mirror in world coordinates.
-   */
+  public setHingeAxis(axis: HingeAxis): void {
+    if (this.hingeAxis === axis) return;
+    this.hingeAxis = axis;
+    this.rotationAxisMode = axis === 'left' ? 'left_edge' : axis === 'right' ? 'right_edge' : 'center';
+    if (axis === 'left' || axis === 'right') {
+      this.customAxisAnchor.copy(this.getHingeWorldPosition());
+      const quat = new THREE.Quaternion().setFromEuler(this.rotation);
+      this.customAxisDirection.copy(new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize());
+    }
+    this.notifyChanged();
+  }
+
+  public setRotationAxisMode(mode: RotationAxisMode): void {
+    if (this.rotationAxisMode === mode) return;
+    this.rotationAxisMode = mode;
+    this.hingeAxis = mode === 'left_edge' ? 'left' : mode === 'right_edge' ? 'right' : 'center';
+    if (mode === 'left_edge' || mode === 'right_edge') {
+      this.customAxisAnchor.copy(this.getHingeWorldPosition());
+      const quat = new THREE.Quaternion().setFromEuler(this.rotation);
+      this.customAxisDirection.copy(new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize());
+    }
+    this.notifyChanged();
+  }
+
+  public setCustomRotationAxis(anchor: THREE.Vector3, direction: THREE.Vector3): void {
+    this.customAxisAnchor.copy(anchor);
+    const norm = direction.clone().normalize();
+    if (norm.lengthSq() > 1e-6) {
+      this.customAxisDirection.copy(norm);
+    }
+    this.notifyChanged();
+  }
+
+  public static readonly STATIC_HALF_WIDTH = 1.0;
+  public static readonly STATIC_HALF_HEIGHT = 1.0;
+
+  public getStaticEdgeOffset(): THREE.Vector3 {
+    if (this.rotationAxisMode === 'left_edge' || this.hingeAxis === 'left') {
+      return new THREE.Vector3(-Mirror.STATIC_HALF_WIDTH * this.scale.x, 0, 0);
+    }
+    if (this.rotationAxisMode === 'right_edge' || this.hingeAxis === 'right') {
+      return new THREE.Vector3(Mirror.STATIC_HALF_WIDTH * this.scale.x, 0, 0);
+    }
+    return new THREE.Vector3(0, 0, 0);
+  }
+
+  public getHingeLocalOffset(): THREE.Vector3 {
+    if (this.rotationAxisMode === 'left_edge' || this.hingeAxis === 'left') {
+      return new THREE.Vector3(-Mirror.STATIC_HALF_WIDTH, 0, 0);
+    }
+    if (this.rotationAxisMode === 'right_edge' || this.hingeAxis === 'right') {
+      return new THREE.Vector3(Mirror.STATIC_HALF_WIDTH, 0, 0);
+    }
+    return new THREE.Vector3(0, 0, 0);
+  }
+
+  public getHingeWorldPosition(): THREE.Vector3 {
+    const edgeOffset = this.getStaticEdgeOffset();
+    const quat = new THREE.Quaternion().setFromEuler(this.rotation);
+    return this.position.clone().add(edgeOffset.applyQuaternion(quat));
+  }
+
+  public getRotationAxis(): ActiveRotationAxis {
+    const quat = new THREE.Quaternion().setFromEuler(this.rotation);
+
+    if (this.rotationAxisMode === 'left_edge' || this.rotationAxisMode === 'right_edge') {
+      const anchor = this.getHingeWorldPosition();
+      this.customAxisAnchor.copy(anchor);
+      const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
+      return { anchor, direction: dir, isCustom: true, mode: this.rotationAxisMode };
+    }
+
+    if (this.rotationAxisMode === 'custom') {
+      const dir = this.customAxisDirection.clone().normalize();
+      if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+      return {
+        anchor: this.customAxisAnchor.clone(),
+        direction: dir,
+        isCustom: true,
+        mode: 'custom'
+      };
+    }
+
+    return {
+      anchor: this.position.clone(),
+      direction: new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize(),
+      isCustom: false,
+      mode: 'center'
+    };
+  }
+
+  public rotateAroundAxis(axisPoint: THREE.Vector3, axisDir: THREE.Vector3, angleRadians: number): void {
+    rotateEntityAroundAxis(this, axisPoint, axisDir, angleRadians);
+  }
+
   public getMatrix(): THREE.Matrix4 {
     const mat = new THREE.Matrix4();
     const quaternion = new THREE.Quaternion().setFromEuler(this.rotation);
@@ -79,17 +186,11 @@ export class Mirror implements WorkspaceEntity {
     return mat;
   }
 
-  /**
-   * Returns vertices in world coordinate space.
-   */
   public getWorldVertices(): THREE.Vector3[] {
     const matrix = this.getMatrix();
     return this.localVertices.map((vertex) => vertex.clone().applyMatrix4(matrix));
   }
 
-  /**
-   * Computes unit surface normal in world space using Newell's method for arbitrary coplanar polygons.
-   */
   public getWorldNormal(): THREE.Vector3 {
     const worldVerts = this.getWorldVertices();
     if (worldVerts.length < 3) {
@@ -115,9 +216,6 @@ export class Mirror implements WorkspaceEntity {
     return normal.normalize();
   }
 
-  /**
-   * Returns mathematical THREE.Plane corresponding to the mirror's current world state.
-   */
   public getPlane(): THREE.Plane {
     const normal = this.getWorldNormal();
     const worldVerts = this.getWorldVertices();
@@ -125,9 +223,6 @@ export class Mirror implements WorkspaceEntity {
     return new THREE.Plane().setFromNormalAndCoplanarPoint(normal, coplanarPoint);
   }
 
-  /**
-   * Reflects an arbitrary point in 3D space across the infinite plane of this mirror.
-   */
   public reflectPoint(point: THREE.Vector3): THREE.Vector3 {
     const plane = this.getPlane();
     const distance = plane.distanceToPoint(point);
@@ -135,9 +230,6 @@ export class Mirror implements WorkspaceEntity {
     return point.clone().sub(normal.clone().multiplyScalar(2 * distance));
   }
 
-  /**
-   * Returns world coordinate for a single local vertex.
-   */
   public getVertexWorldPosition(index: number): THREE.Vector3 {
     if (index < 0 || index >= this.localVertices.length) {
       return this.position.clone();
@@ -146,17 +238,11 @@ export class Mirror implements WorkspaceEntity {
     return this.localVertices[index].clone().applyMatrix4(matrix);
   }
 
-  /**
-   * Checks whether a 3D point is on the reflective (positive normal) side of the mirror.
-   */
   public isPointInFront(point: THREE.Vector3): boolean {
     const plane = this.getPlane();
     return plane.distanceToPoint(point) > 0.001;
   }
 
-  /**
-   * Adds a new vertex at the midpoint between the last vertex and first vertex.
-   */
   public addVertex(customPos?: THREE.Vector3): void {
     if (customPos) {
       this.localVertices.push(customPos.clone());
@@ -173,14 +259,12 @@ export class Mirror implements WorkspaceEntity {
     }
     this.notifyChanged();
   }
+
   public setLocalVertices(newVertices: THREE.Vector3[]): void {
     this.localVertices = newVertices.map((v) => v.clone());
     this.notifyChanged();
   }
 
-  /**
-   * Updates a single local vertex by index.
-   */
   public updateVertex(index: number, newPosition: THREE.Vector3): void {
     if (index >= 0 && index < this.localVertices.length) {
       this.localVertices[index].copy(newPosition);
@@ -188,9 +272,6 @@ export class Mirror implements WorkspaceEntity {
     }
   }
 
-  /**
-   * Converts the mirror into a 3-vertex triangle.
-   */
   public convertToTriangle(): void {
     if (this.localVertices.length === 3) return;
 
@@ -202,9 +283,6 @@ export class Mirror implements WorkspaceEntity {
     this.notifyChanged();
   }
 
-  /**
-   * Resets the mirror into a 4-vertex centered square.
-   */
   public resetToSquare(size = 2): void {
     const half = size / 2;
     this.localVertices = [
@@ -216,13 +294,13 @@ export class Mirror implements WorkspaceEntity {
     this.notifyChanged();
   }
 
-  /**
-   * Synchronizes mirror transform state from external source.
-   */
   public setTransform(position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3): void {
     this.position.copy(position);
     this.rotation.copy(rotation);
     this.scale.copy(scale);
+    if (this.rotationAxisMode === 'left_edge' || this.rotationAxisMode === 'right_edge') {
+      this.customAxisAnchor.copy(this.getHingeWorldPosition());
+    }
     this.notifyChanged();
   }
 }

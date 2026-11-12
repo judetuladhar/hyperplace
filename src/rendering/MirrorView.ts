@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Mirror } from '../core/models/Mirror';
 
-export type MirrorDisplayMode = 'optical' | 'ghost' | 'disabled';
+export type MirrorDisplayMode = 'optical' | 'chambers' | 'disabled';
 
 export class MirrorView {
   public readonly group: THREE.Group;

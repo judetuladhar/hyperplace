@@ -23,12 +23,13 @@ export class TopToolbar {
   private themeBtn!: HTMLButtonElement;
 
   private modeOpticalBtn!: HTMLButtonElement;
-  private modeGhostBtn!: HTMLButtonElement;
+  private modeChambersBtn!: HTMLButtonElement;
   private modeOffBtn!: HTMLButtonElement;
 
   private depth1Btn!: HTMLButtonElement;
   private depth2Btn!: HTMLButtonElement;
   private depth3Btn!: HTMLButtonElement;
+  private depth4Btn!: HTMLButtonElement;
 
   private currentTheme: EnvironmentTheme = 'dark';
   private currentMirrorMode: MirrorDisplayMode = 'optical';
@@ -107,13 +108,12 @@ export class TopToolbar {
             <span>Optical</span>
           </button>
 
-          <button id="btn-mirror-ghost" class="tool-segment-btn" title="Mathematical Ghost Mode: Floating 3D projections with optical ray lines">
+          <button id="btn-mirror-chambers" class="tool-segment-btn" title="Chambers Mode: Virtual chamber propagation with optical ray lines">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-              <polyline points="2 17 12 22 22 17"></polyline>
-              <polyline points="2 12 12 17 22 12"></polyline>
+              <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"></rect>
+              <rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2" opacity="0.65"></rect>
             </svg>
-            <span>Ghost</span>
+            <span>Chambers</span>
           </button>
 
           <button id="btn-mirror-off" class="tool-segment-btn" title="Disabled: Plain geometric planes without reflections">
@@ -132,6 +132,7 @@ export class TopToolbar {
           <button id="btn-depth-1" class="tool-segment-btn" title="Reflection depth: 1 pass">1</button>
           <button id="btn-depth-2" class="tool-segment-btn active" title="Reflection depth: 2 passes (supports corner mirror chambers)">2</button>
           <button id="btn-depth-3" class="tool-segment-btn" title="Reflection depth: 3 passes (deep multi-chamber recursion)">3</button>
+          <button id="btn-depth-4" class="tool-segment-btn" title="Reflection depth: 4 passes (high-order recursive chambers)">4</button>
         </div>
       </div>
 
@@ -157,12 +158,13 @@ export class TopToolbar {
     this.themeBtn = this.container.querySelector('#btn-theme-cycle') as HTMLButtonElement;
 
     this.modeOpticalBtn = this.container.querySelector('#btn-mirror-optical') as HTMLButtonElement;
-    this.modeGhostBtn = this.container.querySelector('#btn-mirror-ghost') as HTMLButtonElement;
+    this.modeChambersBtn = this.container.querySelector('#btn-mirror-chambers') as HTMLButtonElement;
     this.modeOffBtn = this.container.querySelector('#btn-mirror-off') as HTMLButtonElement;
 
     this.depth1Btn = this.container.querySelector('#btn-depth-1') as HTMLButtonElement;
     this.depth2Btn = this.container.querySelector('#btn-depth-2') as HTMLButtonElement;
     this.depth3Btn = this.container.querySelector('#btn-depth-3') as HTMLButtonElement;
+    this.depth4Btn = this.container.querySelector('#btn-depth-4') as HTMLButtonElement;
   }
 
   private bindEvents(): void {
@@ -185,12 +187,13 @@ export class TopToolbar {
     });
 
     this.modeOpticalBtn.addEventListener('click', () => this.setMirrorMode('optical'));
-    this.modeGhostBtn.addEventListener('click', () => this.setMirrorMode('ghost'));
+    this.modeChambersBtn.addEventListener('click', () => this.setMirrorMode('chambers'));
     this.modeOffBtn.addEventListener('click', () => this.setMirrorMode('disabled'));
 
     this.depth1Btn.addEventListener('click', () => this.setDepth(1));
     this.depth2Btn.addEventListener('click', () => this.setDepth(2));
     this.depth3Btn.addEventListener('click', () => this.setDepth(3));
+    this.depth4Btn.addEventListener('click', () => this.setDepth(4));
 
     this.themeBtn.addEventListener('click', () => {
       if (this.currentTheme === 'dark') {
@@ -215,7 +218,7 @@ export class TopToolbar {
   public setMirrorMode(mode: MirrorDisplayMode): void {
     this.currentMirrorMode = mode;
     this.modeOpticalBtn.classList.toggle('active', mode === 'optical');
-    this.modeGhostBtn.classList.toggle('active', mode === 'ghost');
+    this.modeChambersBtn.classList.toggle('active', mode === 'chambers');
     this.modeOffBtn.classList.toggle('active', mode === 'disabled');
 
     if (mode === 'optical') {
@@ -232,6 +235,7 @@ export class TopToolbar {
     this.depth1Btn.classList.toggle('active', depth === 1);
     this.depth2Btn.classList.toggle('active', depth === 2);
     this.depth3Btn.classList.toggle('active', depth === 3);
+    this.depth4Btn.classList.toggle('active', depth === 4);
 
     if (this.onDepthChange) {
       this.onDepthChange(depth);
@@ -261,7 +265,7 @@ export class TopToolbar {
       </div>
       <div class="toast-content">
         <div class="toast-title">Optical Stencil View Active</div>
-        <div class="toast-msg">Real-time optical stencil rendering can introduce GPU overhead on complex scenes. For coordinate analysis and peak performance, Mathematical Ghost Mode is recommended.</div>
+        <div class="toast-msg">Real-time optical stencil rendering can introduce GPU overhead on complex scenes. For coordinate analysis and peak performance, Chambers Mode is recommended.</div>
       </div>
       <button class="toast-close-btn" title="Dismiss notice">&times;</button>
     `;

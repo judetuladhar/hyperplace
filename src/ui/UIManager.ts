@@ -47,6 +47,6 @@ export class UIManager {
     this.rootWrapper.appendChild(bodyLayout);
 
     this.hierarchyPanel = new HierarchyPanel(bodyLayout, workspaceState);
-    this.inspectorPanel = new InspectorPanel(bodyLayout, workspaceState);
+    this.inspectorPanel = new InspectorPanel(bodyLayout, workspaceState, interactionManager);
   }
 }
