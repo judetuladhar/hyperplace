@@ -1,0 +1,289 @@
+import * as THREE from 'three';
+import { WorkspaceState } from '../core/state/WorkspaceState';
+import { WorkspaceEntity } from '../core/models/Entity';
+import { Mirror } from '../core/models/Mirror';
+import { ReferenceObject } from '../core/models/ReferenceObject';
+
+export class HierarchyPanel {
+  private readonly container: HTMLElement;
+  private readonly workspaceState: WorkspaceState;
+  private isCollapsed = false;
+  private editingEntityId: string | null = null;
+
+  private listContainer!: HTMLElement;
+  private badgeElement!: HTMLElement;
+
+  constructor(parent: HTMLElement, workspaceState: WorkspaceState) {
+    this.workspaceState = workspaceState;
+
+    this.container = document.createElement('aside');
+    this.container.className = 'hierarchy-panel';
+    this.container.setAttribute('aria-label', 'Scene hierarchy and object spawning');
+    parent.appendChild(this.container);
+
+    this.render();
+    this.bindEvents();
+    this.updateList();
+  }
+
+  private render(): void {
+    this.container.innerHTML = `
+      <div class="panel-header">
+        <div class="panel-header-title">
+          <svg class="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+          <span class="panel-title-text">Hierarchy</span>
+          <span id="hierarchy-count" class="count-badge">0</span>
+        </div>
+        <button id="btn-toggle-hierarchy" class="icon-toggle-btn" title="Toggle Hierarchy panel">
+          <svg class="toggle-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hierarchy-body">
+        <div class="spawn-section">
+          <span class="section-label">Create</span>
+          <div class="spawn-grid">
+            <button id="btn-spawn-mirror" class="spawn-btn" title="Spawn square mirror at origin">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              </svg>
+              <span>+ Mirror</span>
+            </button>
+            <button id="btn-spawn-cube" class="spawn-btn" title="Spawn reference cube in front of mirror">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              </svg>
+              <span>+ Cube</span>
+            </button>
+            <button id="btn-spawn-sphere" class="spawn-btn" title="Spawn reference sphere in front of mirror">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+              </svg>
+              <span>+ Sphere</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="tree-section">
+          <span class="section-label">Scene Entities</span>
+          <div id="hierarchy-tree" class="hierarchy-tree-list"></div>
+        </div>
+      </div>
+    `;
+
+    this.listContainer = this.container.querySelector('#hierarchy-tree') as HTMLElement;
+    this.badgeElement = this.container.querySelector('#hierarchy-count') as HTMLElement;
+  }
+
+  private bindEvents(): void {
+    const toggleBtn = this.container.querySelector('#btn-toggle-hierarchy') as HTMLButtonElement;
+    toggleBtn.addEventListener('click', () => {
+      this.isCollapsed = !this.isCollapsed;
+      this.container.classList.toggle('collapsed', this.isCollapsed);
+    });
+
+    const spawnMirrorBtn = this.container.querySelector('#btn-spawn-mirror') as HTMLButtonElement;
+    spawnMirrorBtn.addEventListener('click', () => {
+      const existingCount = this.workspaceState.getAllEntities().length;
+      const offset = (existingCount % 4) * 0.4;
+      this.workspaceState.createSquareMirror({
+        position: new THREE.Vector3(offset, 1 + offset * 0.1, offset * 0.2)
+      });
+    });
+
+    const spawnCubeBtn = this.container.querySelector('#btn-spawn-cube') as HTMLButtonElement;
+    spawnCubeBtn.addEventListener('click', () => {
+      const existingCount = this.workspaceState.getAllEntities().length;
+      const offset = (existingCount % 5) * 0.6;
+      this.workspaceState.createReferenceObject('cube', {
+        position: new THREE.Vector3(-1.0 + offset, 1.0, 2.0 + (offset % 2) * 0.3)
+      });
+    });
+
+    const spawnSphereBtn = this.container.querySelector('#btn-spawn-sphere') as HTMLButtonElement;
+    spawnSphereBtn.addEventListener('click', () => {
+      const existingCount = this.workspaceState.getAllEntities().length;
+      const offset = (existingCount % 5) * 0.6;
+      this.workspaceState.createReferenceObject('sphere', {
+        position: new THREE.Vector3(1.2 - offset, 1.0, 2.2 + (offset % 2) * 0.3)
+      });
+    });
+
+    this.workspaceState.onEntityAdded(() => this.updateList());
+    this.workspaceState.onEntityRemoved(() => this.updateList());
+    this.workspaceState.onEntityUpdated(() => {
+      if (!this.editingEntityId) {
+        this.updateList();
+      }
+    });
+    this.workspaceState.onSelectionChanged(() => this.updateSelectionHighlight());
+  }
+
+  public updateList(): void {
+    const entities = this.workspaceState.getAllEntities();
+    this.badgeElement.textContent = String(entities.length);
+
+    if (entities.length === 0) {
+      this.listContainer.innerHTML = '<p class="tree-empty">No entities in workspace.</p>';
+      return;
+    }
+
+    const selectedId = this.workspaceState.getSelectedEntityId();
+
+    this.listContainer.innerHTML = entities
+      .map((entity) => {
+        const isSelected = entity.id === selectedId;
+        const isEditing = entity.id === this.editingEntityId;
+        const iconSvg = this.getEntityIcon(entity);
+
+        const nameContent = isEditing
+          ? `<input type="text" class="tree-rename-input" value="${this.escapeHtml(entity.name)}" data-rename-id="${entity.id}" />`
+          : `<span class="tree-item-name" title="Double click to rename">${this.escapeHtml(entity.name)}</span>`;
+
+        return `
+          <div class="tree-item ${isSelected ? 'selected' : ''}" data-id="${entity.id}">
+            <div class="tree-item-main">
+              <span class="tree-item-icon">${iconSvg}</span>
+              ${nameContent}
+            </div>
+            <div class="tree-item-actions">
+              <button class="tree-action-btn tree-edit-btn" data-edit-id="${entity.id}" title="Rename entity">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9"></path>
+                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                </svg>
+              </button>
+              <button class="tree-action-btn tree-delete-btn" data-delete-id="${entity.id}" title="Delete entity">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.bindRowEvents();
+  }
+
+  private bindRowEvents(): void {
+    const rows = this.listContainer.querySelectorAll<HTMLElement>('.tree-item');
+    rows.forEach((row) => {
+      row.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest('.tree-action-btn') || target.closest('.tree-rename-input')) return;
+
+        const id = row.getAttribute('data-id');
+        if (id) {
+          this.workspaceState.selectEntity(id);
+        }
+      });
+    });
+
+    const nameSpans = this.listContainer.querySelectorAll<HTMLElement>('.tree-item-name');
+    nameSpans.forEach((span) => {
+      span.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        const row = span.closest('.tree-item');
+        const id = row?.getAttribute('data-id');
+        if (id) {
+          this.startRenaming(id);
+        }
+      });
+    });
+
+    const editBtns = this.listContainer.querySelectorAll<HTMLButtonElement>('.tree-edit-btn');
+    editBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-edit-id');
+        if (id) {
+          this.startRenaming(id);
+        }
+      });
+    });
+
+    const deleteBtns = this.listContainer.querySelectorAll<HTMLButtonElement>('.tree-delete-btn');
+    deleteBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-delete-id');
+        if (id) {
+          this.workspaceState.removeEntity(id);
+        }
+      });
+    });
+
+    const renameInputs = this.listContainer.querySelectorAll<HTMLInputElement>('.tree-rename-input');
+    renameInputs.forEach((input) => {
+      input.focus();
+      input.select();
+
+      const commit = () => {
+        const id = input.getAttribute('data-rename-id');
+        if (id) {
+          const entity = this.workspaceState.getEntity(id);
+          const newName = input.value.trim();
+          if (entity && newName.length > 0) {
+            entity.name = newName;
+            entity.notifyChanged();
+          }
+        }
+        this.editingEntityId = null;
+        this.updateList();
+      };
+
+      input.addEventListener('blur', commit);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          input.blur();
+        } else if (e.key === 'Escape') {
+          this.editingEntityId = null;
+          this.updateList();
+        }
+      });
+    });
+  }
+
+  private startRenaming(id: string): void {
+    this.editingEntityId = id;
+    this.updateList();
+  }
+
+  private updateSelectionHighlight(): void {
+    const selectedId = this.workspaceState.getSelectedEntityId();
+    const rows = this.listContainer.querySelectorAll<HTMLElement>('.tree-item');
+    rows.forEach((row) => {
+      const id = row.getAttribute('data-id');
+      row.classList.toggle('selected', id === selectedId);
+    });
+  }
+
+  private getEntityIcon(entity: WorkspaceEntity): string {
+    if (entity instanceof Mirror) {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect></svg>`;
+    }
+    const ref = entity as ReferenceObject;
+    if (ref.shape === 'cube') {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle></svg>`;
+  }
+
+  private escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+}

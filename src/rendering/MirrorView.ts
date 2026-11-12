@@ -1,54 +1,88 @@
 import * as THREE from 'three';
 import { Mirror } from '../core/models/Mirror';
 
+export type MirrorDisplayMode = 'optical' | 'ghost' | 'disabled';
+
 export class MirrorView {
   public readonly group: THREE.Group;
   public readonly mesh: THREE.Mesh;
   public readonly edgeLine: THREE.LineLoop;
   public readonly normalArrow: THREE.ArrowHelper;
+  public readonly backingMesh: THREE.Mesh;
+  public readonly vertexGroup: THREE.Group;
+  public readonly vertexHandles: THREE.Mesh[] = [];
 
   private readonly mirror: Mirror;
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly edgeMaterial: THREE.LineBasicMaterial;
+  private readonly backingMaterial: THREE.MeshStandardMaterial;
+  private readonly handleMaterial: THREE.MeshStandardMaterial;
+  private readonly activeHandleMaterial: THREE.MeshStandardMaterial;
+  private readonly handleGeometry: THREE.BoxGeometry;
+
   private isSelected = false;
+  public isVertexEditMode = false;
+  private selectedVertexIndex: number | null = null;
+  private displayMode: MirrorDisplayMode = 'optical';
 
   constructor(mirror: Mirror) {
     this.mirror = mirror;
     this.group = new THREE.Group();
     this.group.name = `MirrorView_${mirror.id}`;
-    this.group.userData = { mirrorId: mirror.id, isMirror: true };
+    this.group.userData = { entityId: mirror.id, isMirror: true };
 
-    // Build geometry from local vertices
     this.geometry = this.buildGeometry(mirror.localVertices);
 
-    // Double-sided reflective placeholder material
+    // Front reflective face (strictly single-sided FrontSide)
     this.material = new THREE.MeshStandardMaterial({
       color: 0x94a3b8,
       metalness: 0.95,
       roughness: 0.08,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       transparent: true,
-      opacity: 0.88,
-      shadowSide: THREE.DoubleSide
+      opacity: 0.85,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilWriteMask: 0xff,
+      stencilRef: 1,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp
     });
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
-    this.mesh.userData = { mirrorId: mirror.id, isMirror: true };
+    this.mesh.renderOrder = 1;
+    this.mesh.userData = { entityId: mirror.id, isMirror: true };
     this.group.add(this.mesh);
 
-    // Border edge line to ensure zero-thickness mirrors remain visible edge-on
+    // Border perimeter line
     const edgeGeometry = this.buildEdgeGeometry(mirror.localVertices);
     this.edgeMaterial = new THREE.LineBasicMaterial({
       color: 0x475569,
       linewidth: 2
     });
     this.edgeLine = new THREE.LineLoop(edgeGeometry, this.edgeMaterial);
+    this.edgeLine.renderOrder = 2;
     this.group.add(this.edgeLine);
 
-    // Surface normal indicator arrow
+    // Opaque non-reflective dark backing plate (strictly one-sided mirror back)
+    const backingGeo = new THREE.BoxGeometry(2, 2, 0.03);
+    this.backingMaterial = new THREE.MeshStandardMaterial({
+      color: 0x141a24,
+      metalness: 0.1,
+      roughness: 0.88,
+      side: THREE.FrontSide
+    });
+    this.backingMesh = new THREE.Mesh(backingGeo, this.backingMaterial);
+    this.backingMesh.position.set(0, 0, -0.016);
+    this.backingMesh.castShadow = true;
+    this.backingMesh.receiveShadow = true;
+    this.backingMesh.renderOrder = 0;
+    this.group.add(this.backingMesh);
+
+    // Surface normal indicator
     this.normalArrow = new THREE.ArrowHelper(
       new THREE.Vector3(0, 0, 1),
       new THREE.Vector3(0, 0, 0),
@@ -60,14 +94,30 @@ export class MirrorView {
     this.normalArrow.visible = false;
     this.group.add(this.normalArrow);
 
-    // Apply initial transform
+    // Vertex handle components
+    this.vertexGroup = new THREE.Group();
+    this.vertexGroup.name = `VertexHandles_${mirror.id}`;
+    this.vertexGroup.visible = false;
+    this.group.add(this.vertexGroup);
+
+    this.handleGeometry = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    this.handleMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.2,
+      metalness: 0.1,
+      emissive: 0x0f172a
+    });
+    this.activeHandleMaterial = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      roughness: 0.1,
+      metalness: 0.2,
+      emissive: 0x0284c7
+    });
+
+    this.rebuildVertexHandles();
     this.syncFromModel();
   }
 
-  /**
-   * Triangulates a coplanar planar polygon from local vertices using a fan triangulation.
-   * Works for triangles (3 vertices), quads (4 vertices), and arbitrary convex planar n-gons.
-   */
   private buildGeometry(vertices: THREE.Vector3[]): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
     const positionArray: number[] = [];
@@ -78,7 +128,6 @@ export class MirrorView {
       positionArray.push(v.x, v.y, v.z);
     }
 
-    // Fan triangulation: (0, 1, 2), (0, 2, 3), ... (0, n-2, n-1)
     for (let i = 1; i < vertices.length - 1; i++) {
       indexArray.push(0, i, i + 1);
     }
@@ -102,9 +151,26 @@ export class MirrorView {
     return geometry;
   }
 
-  /**
-   * Rebuilds mesh and border geometry when local vertices change (e.g. future vertex editing).
-   */
+  public setDisplayMode(mode: MirrorDisplayMode): void {
+    this.displayMode = mode;
+    if (mode === 'optical') {
+      this.material.stencilWrite = true;
+      this.material.stencilWriteMask = 0xff;
+      this.material.depthWrite = false;
+      this.mesh.renderOrder = 1;
+    } else {
+      this.material.stencilWrite = false;
+      this.material.stencilWriteMask = 0x00;
+      this.material.depthWrite = true;
+      this.mesh.renderOrder = 0;
+    }
+    this.material.needsUpdate = true;
+  }
+
+  public getDisplayMode(): MirrorDisplayMode {
+    return this.displayMode;
+  }
+
   public rebuildFromVertices(): void {
     const newPositions: number[] = [];
     const indexArray: number[] = [];
@@ -125,20 +191,78 @@ export class MirrorView {
 
     this.edgeLine.geometry.dispose();
     this.edgeLine.geometry = this.buildEdgeGeometry(vertices);
+
+    // Update backing geometry size
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    for (const v of vertices) {
+      if (v.x < minX) minX = v.x;
+      if (v.x > maxX) maxX = v.x;
+      if (v.y < minY) minY = v.y;
+      if (v.y > maxY) maxY = v.y;
+    }
+    const width = Math.max(0.2, maxX - minX);
+    const height = Math.max(0.2, maxY - minY);
+    this.backingMesh.geometry.dispose();
+    this.backingMesh.geometry = new THREE.BoxGeometry(width, height, 0.03);
+    this.backingMesh.position.set((minX + maxX) / 2, (minY + maxY) / 2, -0.016);
+
+    this.rebuildVertexHandles();
   }
 
-  /**
-   * Syncs Three.js group transform with the logical Mirror model.
-   */
+  public rebuildVertexHandles(): void {
+    while (this.vertexHandles.length > 0) {
+      const handle = this.vertexHandles.pop();
+      if (handle) {
+        this.vertexGroup.remove(handle);
+      }
+    }
+
+    const verts = this.mirror.localVertices;
+    for (let i = 0; i < verts.length; i++) {
+      const pos = verts[i];
+      const isCurrentSelected = this.selectedVertexIndex === i;
+      const handle = new THREE.Mesh(
+        this.handleGeometry,
+        isCurrentSelected ? this.activeHandleMaterial : this.handleMaterial
+      );
+      handle.position.copy(pos);
+      handle.castShadow = true;
+      handle.renderOrder = 10;
+      handle.userData = {
+        isVertexHandle: true,
+        entityId: this.mirror.id,
+        vertexIndex: i
+      };
+      this.vertexHandles.push(handle);
+      this.vertexGroup.add(handle);
+    }
+  }
+
+  public setVertexEditMode(enabled: boolean): void {
+    this.isVertexEditMode = enabled;
+    this.vertexGroup.visible = enabled;
+  }
+
+  public setSelectedVertexIndex(index: number | null): void {
+    this.selectedVertexIndex = index;
+    for (let i = 0; i < this.vertexHandles.length; i++) {
+      const handle = this.vertexHandles[i];
+      handle.material = i === index ? this.activeHandleMaterial : this.handleMaterial;
+      handle.scale.setScalar(i === index ? 1.3 : 1.0);
+    }
+  }
+
+  public getSelectedVertexIndex(): number | null {
+    return this.selectedVertexIndex;
+  }
+
   public syncFromModel(): void {
     this.group.position.copy(this.mirror.position);
     this.group.rotation.copy(this.mirror.rotation);
     this.group.scale.copy(this.mirror.scale);
   }
 
-  /**
-   * Syncs logical model transform when Three.js object is transformed via TransformControls.
-   */
   public syncToModel(): void {
     this.mirror.setTransform(this.group.position, this.group.rotation, this.group.scale);
   }
@@ -162,6 +286,10 @@ export class MirrorView {
     this.edgeLine.geometry.dispose();
     this.edgeMaterial.dispose();
     this.normalArrow.dispose();
+    this.backingMesh.geometry.dispose();
+    this.backingMaterial.dispose();
+    this.handleGeometry.dispose();
+    this.handleMaterial.dispose();
+    this.activeHandleMaterial.dispose();
   }
 }
-

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WorkspaceEntity } from './Entity';
 
 export interface MirrorConfig {
   id?: string;
@@ -7,6 +8,7 @@ export interface MirrorConfig {
   position?: THREE.Vector3;
   rotation?: THREE.Euler;
   scale?: THREE.Vector3;
+  zeroThickness?: boolean;
 }
 
 /**
@@ -14,13 +16,15 @@ export interface MirrorConfig {
  * Separated from Three.js scene/rendering objects to support future vertex manipulation,
  * snapping topologies, and virtual chamber reflection trees.
  */
-export class Mirror {
+export class Mirror implements WorkspaceEntity {
+  public readonly kind = 'mirror' as const;
   public readonly id: string;
   public name: string;
   public localVertices: THREE.Vector3[];
   public readonly position: THREE.Vector3;
   public readonly rotation: THREE.Euler;
   public readonly scale: THREE.Vector3;
+  public zeroThickness: boolean;
 
   private readonly updateListeners: Set<() => void> = new Set();
 
@@ -39,6 +43,7 @@ export class Mirror {
     this.position = config.position ? config.position.clone() : new THREE.Vector3(0, 1, 0);
     this.rotation = config.rotation ? config.rotation.clone() : new THREE.Euler(0, 0, 0);
     this.scale = config.scale ? config.scale.clone() : new THREE.Vector3(1, 1, 1);
+    this.zeroThickness = config.zeroThickness ?? true;
   }
 
   /**
@@ -53,6 +58,15 @@ export class Mirror {
     for (const listener of this.updateListeners) {
       listener();
     }
+  }
+
+  /**
+   * Sets zero-thickness state.
+   */
+  public setZeroThickness(active: boolean): void {
+    if (this.zeroThickness === active) return;
+    this.zeroThickness = active;
+    this.notifyChanged();
   }
 
   /**
@@ -113,7 +127,6 @@ export class Mirror {
 
   /**
    * Reflects an arbitrary point in 3D space across the infinite plane of this mirror.
-   * Useful for virtual chamber and reflection tree calculations.
    */
   public reflectPoint(point: THREE.Vector3): THREE.Vector3 {
     const plane = this.getPlane();
@@ -123,15 +136,88 @@ export class Mirror {
   }
 
   /**
-   * Updates local vertices (for future vertex manipulation and corner adjustments).
+   * Returns world coordinate for a single local vertex.
    */
+  public getVertexWorldPosition(index: number): THREE.Vector3 {
+    if (index < 0 || index >= this.localVertices.length) {
+      return this.position.clone();
+    }
+    const matrix = this.getMatrix();
+    return this.localVertices[index].clone().applyMatrix4(matrix);
+  }
+
+  /**
+   * Checks whether a 3D point is on the reflective (positive normal) side of the mirror.
+   */
+  public isPointInFront(point: THREE.Vector3): boolean {
+    const plane = this.getPlane();
+    return plane.distanceToPoint(point) > 0.001;
+  }
+
+  /**
+   * Adds a new vertex at the midpoint between the last vertex and first vertex.
+   */
+  public addVertex(customPos?: THREE.Vector3): void {
+    if (customPos) {
+      this.localVertices.push(customPos.clone());
+    } else {
+      const n = this.localVertices.length;
+      if (n >= 2) {
+        const vLast = this.localVertices[n - 1];
+        const vFirst = this.localVertices[0];
+        const midpoint = new THREE.Vector3().addVectors(vLast, vFirst).multiplyScalar(0.5);
+        this.localVertices.push(midpoint);
+      } else {
+        this.localVertices.push(new THREE.Vector3(0, 0, 0));
+      }
+    }
+    this.notifyChanged();
+  }
   public setLocalVertices(newVertices: THREE.Vector3[]): void {
     this.localVertices = newVertices.map((v) => v.clone());
     this.notifyChanged();
   }
 
   /**
-   * Synchronizes mirror transform state from external source (such as TransformControls).
+   * Updates a single local vertex by index.
+   */
+  public updateVertex(index: number, newPosition: THREE.Vector3): void {
+    if (index >= 0 && index < this.localVertices.length) {
+      this.localVertices[index].copy(newPosition);
+      this.notifyChanged();
+    }
+  }
+
+  /**
+   * Converts the mirror into a 3-vertex triangle.
+   */
+  public convertToTriangle(): void {
+    if (this.localVertices.length === 3) return;
+
+    this.localVertices = [
+      new THREE.Vector3(-1, -1, 0),
+      new THREE.Vector3(1, -1, 0),
+      new THREE.Vector3(0, 1, 0)
+    ];
+    this.notifyChanged();
+  }
+
+  /**
+   * Resets the mirror into a 4-vertex centered square.
+   */
+  public resetToSquare(size = 2): void {
+    const half = size / 2;
+    this.localVertices = [
+      new THREE.Vector3(-half, -half, 0),
+      new THREE.Vector3(half, -half, 0),
+      new THREE.Vector3(half, half, 0),
+      new THREE.Vector3(-half, half, 0)
+    ];
+    this.notifyChanged();
+  }
+
+  /**
+   * Synchronizes mirror transform state from external source.
    */
   public setTransform(position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3): void {
     this.position.copy(position);
@@ -140,4 +226,3 @@ export class Mirror {
     this.notifyChanged();
   }
 }
-
