@@ -261,7 +261,13 @@ export class InteractionManager {
     });
 
     this.workspaceState.onEntityRemoved((removedId) => {
-      if (this.workspaceState.getSelectedEntityId() === removedId) {
+      const activeObj = this.transformControls.object;
+      const isTargetRemoved =
+        activeObj?.userData?.entityId === removedId ||
+        this.activeVertexHandle?.userData?.entityId === removedId ||
+        this.workspaceState.getSelectedEntityId() === removedId;
+
+      if (isTargetRemoved) {
         this.activeVertexHandle = null;
         this.transformControls.detach();
         this.axisVisualizerGroup.visible = false;

@@ -94,29 +94,29 @@ export class HierarchyPanel {
       if (selected && selected instanceof Mirror) {
         this.workspaceState.createAdjacentMirror(selected);
       } else {
-        const existingCount = this.workspaceState.getAllEntities().length;
-        const offset = (existingCount % 4) * 0.4;
+        const mirrors = this.workspaceState.getAllEntities().filter((e) => e.kind === 'mirror');
+        const offset = mirrors.length * 2.0;
         this.workspaceState.createSquareMirror({
-          position: new THREE.Vector3(offset, 1 + offset * 0.1, offset * 0.2)
+          position: new THREE.Vector3(offset, 1.0, 0)
         });
       }
     });
 
     const spawnCubeBtn = this.container.querySelector('#btn-spawn-cube') as HTMLButtonElement;
     spawnCubeBtn.addEventListener('click', () => {
-      const existingCount = this.workspaceState.getAllEntities().length;
-      const offset = (existingCount % 5) * 0.6;
+      const cubes = this.workspaceState.getAllEntities().filter((e) => e instanceof ReferenceObject && e.shape === 'cube');
+      const offset = cubes.length * 1.5;
       this.workspaceState.createReferenceObject('cube', {
-        position: new THREE.Vector3(-1.0 + offset, 1.0, 2.0 + (offset % 2) * 0.3)
+        position: new THREE.Vector3(-2.0 - offset, 0.5, 2.0)
       });
     });
 
     const spawnSphereBtn = this.container.querySelector('#btn-spawn-sphere') as HTMLButtonElement;
     spawnSphereBtn.addEventListener('click', () => {
-      const existingCount = this.workspaceState.getAllEntities().length;
-      const offset = (existingCount % 5) * 0.6;
+      const spheres = this.workspaceState.getAllEntities().filter((e) => e instanceof ReferenceObject && e.shape === 'sphere');
+      const offset = spheres.length * 1.5;
       this.workspaceState.createReferenceObject('sphere', {
-        position: new THREE.Vector3(1.2 - offset, 1.0, 2.2 + (offset % 2) * 0.3)
+        position: new THREE.Vector3(2.0 + offset, 0.5, 2.0)
       });
     });
 

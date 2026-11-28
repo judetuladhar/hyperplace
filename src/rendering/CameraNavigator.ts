@@ -28,7 +28,12 @@ export class CameraNavigator {
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleBlur);
   }
+
+  private handleBlur = (): void => {
+    this.activeKeys.clear();
+  };
 
   private isTyping(): boolean {
     const active = document.activeElement;
@@ -99,5 +104,6 @@ export class CameraNavigator {
   public dispose(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleBlur);
   }
 }

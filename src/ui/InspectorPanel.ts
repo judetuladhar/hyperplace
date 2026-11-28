@@ -507,6 +507,11 @@ export class InspectorPanel {
   private syncInputs(entity: WorkspaceEntity): void {
     if (this.isEditingInputField) return;
 
+    const titleEl = this.container.querySelector('.panel-title-text');
+    if (titleEl && titleEl.textContent !== entity.name) {
+      titleEl.textContent = entity.name;
+    }
+
     const updateVal = (id: string, val: string) => {
       const el = this.container.querySelector<HTMLInputElement>(`#${id}`);
       if (el && document.activeElement !== el) {

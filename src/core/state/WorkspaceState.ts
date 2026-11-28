@@ -12,6 +12,7 @@ export class WorkspaceState {
   public readonly history: HistoryManager = new HistoryManager();
 
   private readonly entities: Map<string, WorkspaceEntity> = new Map();
+  private readonly entityUnsubscribers: Map<string, () => void> = new Map();
   private selectedEntityId: string | null = null;
   private mirrorCounter = 1;
   private refCounter = 1;
@@ -71,6 +72,12 @@ export class WorkspaceState {
     );
     const worldPos = localOffset.applyMatrix4(sourceMirror.getMatrix());
 
+    const snapCoord = (val: number): number => {
+      const halfSnap = Math.round(val * 2) / 2;
+      return Math.abs(val - halfSnap) < 0.05 ? halfSnap : Math.round(val * 100) / 100;
+    };
+    worldPos.set(snapCoord(worldPos.x), snapCoord(worldPos.y), snapCoord(worldPos.z));
+
     const name = `Mirror ${this.mirrorCounter++}`;
     const mirror = new Mirror({
       name,
@@ -116,10 +123,11 @@ export class WorkspaceState {
   public createReferenceObject(shape: ReferenceShape, config?: Partial<ReferenceObjectConfig>): ReferenceObject {
     const shapeLabel = shape === 'cube' ? 'Cube' : 'Sphere';
     const name = config?.name ?? `${shapeLabel} ${this.refCounter++}`;
+    const defaultPos = shape === 'cube' ? new THREE.Vector3(-2.0, 0.5, 2.0) : new THREE.Vector3(2.0, 0.5, 2.0);
     const refObj = new ReferenceObject({
       name,
       shape,
-      position: config?.position ?? new THREE.Vector3(1.5, shape === 'cube' ? 0.5 : 0.5, 0),
+      position: config?.position ?? defaultPos,
       rotation: config?.rotation ?? new THREE.Euler(0, 0, 0),
       scale: config?.scale ?? new THREE.Vector3(1, 1, 1),
       color: config?.color
@@ -142,11 +150,14 @@ export class WorkspaceState {
   private registerEntity(entity: WorkspaceEntity): void {
     this.entities.set(entity.id, entity);
 
-    entity.subscribe(() => {
+    this.entityUnsubscribers.get(entity.id)?.();
+
+    const unsub = entity.subscribe(() => {
       for (const listener of this.entityUpdatedListeners) {
         listener(entity);
       }
     });
+    this.entityUnsubscribers.set(entity.id, unsub);
 
     for (const listener of this.entityAddedListeners) {
       listener(entity);
@@ -159,6 +170,12 @@ export class WorkspaceState {
 
     if (!this.history.isBusy()) {
       this.history.push(new RemoveEntityCommand(this, entity));
+    }
+
+    const unsub = this.entityUnsubscribers.get(id);
+    if (unsub) {
+      unsub();
+      this.entityUnsubscribers.delete(id);
     }
 
     this.entities.delete(id);

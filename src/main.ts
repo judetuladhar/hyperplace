@@ -241,12 +241,12 @@ class SceneApp {
 
     this.workspaceState.createReferenceObject('cube', {
       name: 'Reference Cube',
-      position: new THREE.Vector3(-1.2, 0.5, 2.0)
+      position: new THREE.Vector3(-2.0, 0.5, 2.0)
     });
 
     this.workspaceState.createReferenceObject('sphere', {
       name: 'Reference Sphere',
-      position: new THREE.Vector3(1.2, 0.5, 2.2)
+      position: new THREE.Vector3(2.0, 0.5, 2.0)
     });
 
     const entities = this.workspaceState.getAllEntities();

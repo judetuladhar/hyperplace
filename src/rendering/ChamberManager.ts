@@ -43,6 +43,7 @@ export class ChamberManager {
 
   private readonly modeListeners = new Set<(mode: MirrorDisplayMode) => void>();
   private readonly depthListeners = new Set<(depth: number) => void>();
+  private readonly unbindEvents: Array<() => void> = [];
 
   constructor(scene: THREE.Scene, workspaceState: WorkspaceState) {
     this.scene = scene;
@@ -57,9 +58,11 @@ export class ChamberManager {
   }
 
   private bindEvents(): void {
-    this.workspaceState.onEntityAdded(() => this.rebuild());
-    this.workspaceState.onEntityRemoved(() => this.rebuild());
-    this.workspaceState.onEntityUpdated(() => this.rebuild());
+    this.unbindEvents.push(
+      this.workspaceState.onEntityAdded(() => this.rebuild()),
+      this.workspaceState.onEntityRemoved(() => this.rebuild()),
+      this.workspaceState.onEntityUpdated(() => this.rebuild())
+    );
   }
 
   public setMode(newMode: MirrorDisplayMode): void {
@@ -281,6 +284,11 @@ export class ChamberManager {
   }
 
   public dispose(): void {
+    for (const unbind of this.unbindEvents) {
+      unbind();
+    }
+    this.unbindEvents.length = 0;
+
     this.clearGhosts();
     this.boxGeo.dispose();
     this.boxEdges.dispose();
