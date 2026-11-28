@@ -1,2 +1,2 @@
 # hyperplace
-A 3D space to visualize mirrors and their virtual chambers.
+Active research software for visualizing reflective properties of mirrors through virtual chambers
