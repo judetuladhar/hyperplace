@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { WorkspaceState } from './core/state/WorkspaceState';
 import { Mirror } from './core/models/Mirror';
+import { MirrorGroup } from './core/models/MirrorGroup';
 import { ReferenceObject } from './core/models/ReferenceObject';
 import { MirrorView, MirrorDisplayMode } from './rendering/MirrorView';
+import { MirrorGroupView } from './rendering/MirrorGroupView';
 import { ReferenceView } from './rendering/ReferenceView';
 import { InteractionManager, IEntityView } from './rendering/InteractionManager';
 import { CameraNavigator } from './rendering/CameraNavigator';
@@ -200,6 +202,8 @@ class SceneApp {
       if (entity instanceof Mirror) {
         view = new MirrorView(entity);
         (view as MirrorView).setDisplayMode(this.mirrorDisplayMode);
+      } else if (entity instanceof MirrorGroup) {
+        view = new MirrorGroupView(entity);
       } else if (entity instanceof ReferenceObject) {
         view = new ReferenceView(entity);
       } else {
@@ -224,9 +228,7 @@ class SceneApp {
     this.workspaceState.onEntityUpdated((entity) => {
       const view = this.views.get(entity.id);
       if (view) {
-        if (view instanceof MirrorView) {
-          view.syncFromModel();
-        } else if (view instanceof ReferenceView) {
+        if (view instanceof MirrorView || view instanceof ReferenceView || view instanceof MirrorGroupView) {
           view.syncFromModel();
         }
       }

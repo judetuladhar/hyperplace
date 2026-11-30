@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WorkspaceState } from '../core/state/WorkspaceState';
 import { WorkspaceEntity } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
+import { MirrorGroup } from '../core/models/MirrorGroup';
 import { ReferenceObject } from '../core/models/ReferenceObject';
 
 export class HierarchyPanel {
@@ -9,6 +10,7 @@ export class HierarchyPanel {
   private readonly workspaceState: WorkspaceState;
   private isCollapsed = false;
   private editingEntityId: string | null = null;
+  private readonly expandedGroupIds: Set<string> = new Set();
 
   private listContainer!: HTMLElement;
   private badgeElement!: HTMLElement;
@@ -68,6 +70,24 @@ export class HierarchyPanel {
               <span>+ Sphere</span>
             </button>
           </div>
+          <span class="section-label template-section-label">Templates</span>
+          <div class="spawn-template-grid">
+            <button id="btn-spawn-wedge" class="spawn-btn spawn-template-btn" title="Spawn 2-Mirror Dihedral Wedge group (2D kaleidoscope)">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 19 12 5 20 19"></polyline>
+              </svg>
+              <span>+ 2-Mirror Wedge</span>
+            </button>
+            <button id="btn-spawn-corner" class="spawn-btn spawn-template-btn" title="Spawn 3-Mirror Equal-Angle Corner group (3D chamber)">
+              <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
+                <polyline points="12 12 20 7.5"></polyline>
+                <polyline points="12 12 12 21"></polyline>
+                <polyline points="12 12 4 7.5"></polyline>
+              </svg>
+              <span>+ 3-Mirror Corner</span>
+            </button>
+          </div>
         </div>
 
         <div class="tree-section">
@@ -120,7 +140,26 @@ export class HierarchyPanel {
       });
     });
 
-    this.workspaceState.onEntityAdded(() => this.updateList());
+    const spawnWedgeBtn = this.container.querySelector('#btn-spawn-wedge') as HTMLButtonElement;
+    spawnWedgeBtn.addEventListener('click', () => {
+      const group = this.workspaceState.createMirrorWedgeGroup(60);
+      this.expandedGroupIds.add(group.id);
+      this.updateList();
+    });
+
+    const spawnCornerBtn = this.container.querySelector('#btn-spawn-corner') as HTMLButtonElement;
+    spawnCornerBtn.addEventListener('click', () => {
+      const group = this.workspaceState.createMirrorCornerGroup(90);
+      this.expandedGroupIds.add(group.id);
+      this.updateList();
+    });
+
+    this.workspaceState.onEntityAdded((entity) => {
+      if (entity instanceof MirrorGroup) {
+        this.expandedGroupIds.add(entity.id);
+      }
+      this.updateList();
+    });
     this.workspaceState.onEntityRemoved(() => this.updateList());
     this.workspaceState.onEntityUpdated(() => {
       if (!this.editingEntityId) {
@@ -140,51 +179,90 @@ export class HierarchyPanel {
     }
 
     const selectedId = this.workspaceState.getSelectedEntityId();
+    const topLevelEntities = entities.filter((e) => !e.parentId);
 
-    this.listContainer.innerHTML = entities
-      .map((entity) => {
-        const isSelected = entity.id === selectedId;
-        const isEditing = entity.id === this.editingEntityId;
-        const iconSvg = this.getEntityIcon(entity);
+    const renderEntityRow = (entity: WorkspaceEntity, isChild = false): string => {
+      const isSelected = entity.id === selectedId;
+      const isEditing = entity.id === this.editingEntityId;
+      const iconSvg = this.getEntityIcon(entity);
+      const isGroup = entity instanceof MirrorGroup;
+      const isExpanded = isGroup && this.expandedGroupIds.has(entity.id);
 
-        const nameContent = isEditing
-          ? `<input type="text" class="tree-rename-input" value="${this.escapeHtml(entity.name)}" data-rename-id="${entity.id}" />`
-          : `<span class="tree-item-name" title="Double click to rename">${this.escapeHtml(entity.name)}</span>`;
+      const expandBtnHtml = isGroup
+        ? `<button class="tree-expand-btn ${isExpanded ? 'expanded' : ''}" data-expand-id="${entity.id}" title="${isExpanded ? 'Collapse group' : 'Expand group'}" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>`
+        : '';
 
-        return `
-          <div class="tree-item ${isSelected ? 'selected' : ''}" data-id="${entity.id}">
-            <div class="tree-item-main">
-              <span class="tree-item-icon">${iconSvg}</span>
-              ${nameContent}
-            </div>
-            <div class="tree-item-actions">
-              <button class="tree-action-btn tree-edit-btn" data-edit-id="${entity.id}" title="Rename entity">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 20h9"></path>
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                </svg>
-              </button>
-              <button class="tree-action-btn tree-delete-btn" data-delete-id="${entity.id}" title="Delete entity">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-              </button>
-            </div>
+      const nameContent = isEditing
+        ? `<input type="text" class="tree-rename-input" value="${this.escapeHtml(entity.name)}" data-rename-id="${entity.id}" />`
+        : `<span class="tree-item-name" title="Double click to rename">${this.escapeHtml(entity.name)}</span>`;
+
+      let html = `
+        <div class="tree-item ${isSelected ? 'selected' : ''} ${isChild ? 'tree-child-item' : ''}" data-id="${entity.id}">
+          <div class="tree-item-main">
+            ${expandBtnHtml}
+            <span class="tree-item-icon">${iconSvg}</span>
+            ${nameContent}
           </div>
-        `;
-      })
-      .join('');
+          <div class="tree-item-actions">
+            <button class="tree-action-btn tree-edit-btn" data-edit-id="${entity.id}" title="Rename entity">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9"></path>
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+              </svg>
+            </button>
+            <button class="tree-action-btn tree-delete-btn" data-delete-id="${entity.id}" title="Delete entity">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+      `;
+
+      if (isGroup && isExpanded) {
+        for (const childId of entity.childIds) {
+          const child = this.workspaceState.getEntity(childId);
+          if (child) {
+            html += renderEntityRow(child, true);
+          }
+        }
+      }
+
+      return html;
+    };
+
+    this.listContainer.innerHTML = topLevelEntities.map((e) => renderEntityRow(e, false)).join('');
 
     this.bindRowEvents();
   }
 
   private bindRowEvents(): void {
+    const expandBtns = this.listContainer.querySelectorAll<HTMLButtonElement>('.tree-expand-btn');
+    expandBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-expand-id');
+        if (id) {
+          if (this.expandedGroupIds.has(id)) {
+            this.expandedGroupIds.delete(id);
+          } else {
+            this.expandedGroupIds.add(id);
+          }
+          this.updateList();
+        }
+      });
+    });
+
     const rows = this.listContainer.querySelectorAll<HTMLElement>('.tree-item');
     rows.forEach((row) => {
       row.addEventListener('click', (e) => {
         const target = e.target as HTMLElement;
-        if (target.closest('.tree-action-btn') || target.closest('.tree-rename-input')) return;
+        if (target.closest('.tree-action-btn') || target.closest('.tree-rename-input') || target.closest('.tree-expand-btn')) return;
 
         const id = row.getAttribute('data-id');
         if (id) {
@@ -273,6 +351,9 @@ export class HierarchyPanel {
   }
 
   private getEntityIcon(entity: WorkspaceEntity): string {
+    if (entity instanceof MirrorGroup) {
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>`;
+    }
     if (entity instanceof Mirror) {
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect></svg>`;
     }

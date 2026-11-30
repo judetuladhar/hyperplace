@@ -16,13 +16,16 @@ export interface MirrorConfig {
   customAxisAnchor?: THREE.Vector3;
   customAxisDirection?: THREE.Vector3;
   bundleId?: string;
+  parentId?: string;
 }
 
 export class Mirror implements WorkspaceEntity {
   public readonly kind = 'mirror' as const;
   public readonly id: string;
   public name: string;
+  public parentId?: string;
   public localVertices: THREE.Vector3[];
+  public verticesVersion = 0;
   public readonly position: THREE.Vector3;
   public readonly rotation: THREE.Euler;
   public readonly scale: THREE.Vector3;
@@ -65,6 +68,7 @@ export class Mirror implements WorkspaceEntity {
     this.customAxisAnchor = config.customAxisAnchor ? config.customAxisAnchor.clone() : this.position.clone();
     this.customAxisDirection = config.customAxisDirection ? config.customAxisDirection.clone().normalize() : new THREE.Vector3(0, 1, 0);
     this.bundleId = config.bundleId;
+    this.parentId = config.parentId;
   }
 
   public subscribe(listener: () => void): () => void {
@@ -257,17 +261,20 @@ export class Mirror implements WorkspaceEntity {
         this.localVertices.push(new THREE.Vector3(0, 0, 0));
       }
     }
+    this.verticesVersion++;
     this.notifyChanged();
   }
 
   public setLocalVertices(newVertices: THREE.Vector3[]): void {
     this.localVertices = newVertices.map((v) => v.clone());
+    this.verticesVersion++;
     this.notifyChanged();
   }
 
   public updateVertex(index: number, newPosition: THREE.Vector3): void {
     if (index >= 0 && index < this.localVertices.length) {
       this.localVertices[index].copy(newPosition);
+      this.verticesVersion++;
       this.notifyChanged();
     }
   }
@@ -280,6 +287,7 @@ export class Mirror implements WorkspaceEntity {
       new THREE.Vector3(1, -1, 0),
       new THREE.Vector3(0, 1, 0)
     ];
+    this.verticesVersion++;
     this.notifyChanged();
   }
 
@@ -291,6 +299,7 @@ export class Mirror implements WorkspaceEntity {
       new THREE.Vector3(half, half, 0),
       new THREE.Vector3(-half, half, 0)
     ];
+    this.verticesVersion++;
     this.notifyChanged();
   }
 

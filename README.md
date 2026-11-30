@@ -19,7 +19,7 @@ The codebase separates mathematical entity models from rendering views, state st
 * `src/core/geometry/RadialBundle.ts`: Analytical generator for regular dihedral and cyclic polygonal mirror chambers.
 * `src/rendering/`: Three.js rendering views and scene controllers.
   * `MirrorView.ts`: Mirror surface rendering with front-facing single-sided materials, border loop geometry, backing plates, and stencil write masks.
-  * `ChamberManager.ts`: Evaluates recursive reflection trees up to configurable depth (levels 1 through 4) using Householder reflection matrices and optical depth attenuation.
+  * `ChamberManager.ts`: Evaluates virtual reflection trees via breadth-first traversal up to configurable depth (levels 1 through 6) using Householder reflection matrices, optical depth attenuation, duplicate transform pruning, and a 500-instance safety cap (`MAX_VIRTUAL_GHOSTS`).
   * `InteractionManager.ts`: Scene raycasting, TransformControls integration, arbitrary-axis proxy pivoting, edge snapping, and vertex manipulation.
   * `CameraNavigator.ts`: First-person 3D flight controls running alongside OrbitControls.
 * `src/ui/`: Modular DOM interface components.
@@ -29,7 +29,7 @@ The codebase separates mathematical entity models from rendering views, state st
 
 ### Reflection Modes
 
-1. Optical Mode: Reflections are masked to the physical aperture of each mirror using WebGL stencil write operations (stencil buffer reference 1). Virtual ghost objects outside the aperture are culled.
+1. Optical Mode: Reflections are masked to the physical aperture of each mirror using a single-pass WebGL stencil write mask (`stencilRef = 1`) rather than nested per-bounce stencil portals, so depths 1 through 6 do not hit hardware stencil bit-depth limits. Virtual ghost objects outside the aperture are culled, and Chambers Mode is recommended for inspecting deep multi-mirror cavities.
 2. Chambers Mode: Propagates unmasked virtual ghost chambers with dashed optical ray lines tracing reflection paths across consecutive mirrors.
 3. Disabled Mode: Renders physical geometry only without evaluating reflection trees.
 

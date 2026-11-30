@@ -11,7 +11,7 @@ export type TransformMode = 'translate' | 'rotate' | 'scale';
 
 export interface IEntityView {
   group: THREE.Group;
-  mesh: THREE.Mesh;
+  mesh?: THREE.Mesh;
   setSelected(selected: boolean): void;
   syncToModel(): void;
   syncFromModel(): void;
@@ -680,7 +680,9 @@ export class InteractionManager {
 
     const meshes: THREE.Mesh[] = [];
     for (const view of this.getAllViews()) {
-      meshes.push(view.mesh);
+      if (view.mesh) {
+        meshes.push(view.mesh);
+      }
     }
 
     const intersects = this.raycaster.intersectObjects(meshes, false);

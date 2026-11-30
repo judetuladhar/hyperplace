@@ -4,6 +4,11 @@ import { Mirror } from '../core/models/Mirror';
 import { ReferenceObject } from '../core/models/ReferenceObject';
 import { MirrorDisplayMode } from './MirrorView';
 
+export const MIN_REFLECTION_DEPTH = 1;
+export const MAX_REFLECTION_DEPTH = 6;
+export const MAX_VIRTUAL_GHOSTS = 500;
+export type ReflectionDepth = 1 | 2 | 3 | 4 | 5 | 6;
+
 interface ChamberGhost {
   mesh: THREE.Mesh;
   outline: THREE.LineSegments;
@@ -19,6 +24,11 @@ interface ReflectionNode {
   mirrorPath: string[];
 }
 
+interface SeenTransform {
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+}
+
 export class ChamberManager {
   private readonly scene: THREE.Scene;
   private readonly workspaceState: WorkspaceState;
@@ -27,6 +37,8 @@ export class ChamberManager {
   private mode: MirrorDisplayMode = 'optical';
   private maxDepth = 2;
   private ghosts: ChamberGhost[] = [];
+  private allocatedMaterials: THREE.Material[] = [];
+  private lastBuildCapped = false;
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly boxEdges = new THREE.EdgesGeometry(this.boxGeo);
@@ -82,7 +94,7 @@ export class ChamberManager {
   }
 
   public setMaxDepth(depth: number): void {
-    const clamped = Math.max(1, Math.min(4, Math.round(depth)));
+    const clamped = Math.max(MIN_REFLECTION_DEPTH, Math.min(MAX_REFLECTION_DEPTH, Math.round(depth)));
     if (this.maxDepth === clamped) return;
     this.maxDepth = clamped;
 
@@ -97,6 +109,14 @@ export class ChamberManager {
     return this.maxDepth;
   }
 
+  public getLastBuildStats(): { ghostCount: number; capped: boolean; maxGhosts: number } {
+    return {
+      ghostCount: this.ghosts.length,
+      capped: this.lastBuildCapped,
+      maxGhosts: MAX_VIRTUAL_GHOSTS
+    };
+  }
+
   public onModeChange(listener: (mode: MirrorDisplayMode) => void): () => void {
     this.modeListeners.add(listener);
     return () => this.modeListeners.delete(listener);
@@ -108,6 +128,8 @@ export class ChamberManager {
   }
 
   public rebuild(): void {
+    this.lastBuildCapped = false;
+
     if (this.mode === 'disabled') {
       this.clearGhosts();
       return;
@@ -121,131 +143,183 @@ export class ChamberManager {
 
     if (mirrors.length === 0 || refObjects.length === 0) return;
 
-    // Build recursive reflection trees from each reference primitive
+    const isOptical = this.mode === 'optical';
+    const queue: ReflectionNode[] = [];
+    const seenBySource = new Map<string, SeenTransform[]>();
+    const ghostMatCache = new Map<string, THREE.MeshStandardMaterial>();
+    const outlineMatCache = new Map<number, THREE.LineBasicMaterial>();
+
+    // Seed BFS queue with each physical reference primitive
     for (const obj of refObjects) {
       const rootQuat = new THREE.Quaternion().setFromEuler(obj.rotation);
-      const rootNode: ReflectionNode = {
+      const rootPos = obj.position.clone();
+      seenBySource.set(obj.id, [{ pos: rootPos, quat: rootQuat }]);
+
+      queue.push({
         sourceObj: obj,
-        worldPosition: obj.position.clone(),
+        worldPosition: rootPos,
         worldQuaternion: rootQuat,
         depth: 0,
         lastMirrorId: null,
         mirrorPath: []
-      };
+      });
+    }
 
-      this.evaluateReflectionTree(rootNode, mirrors);
+    // Breadth-first evaluation ensures shallow reflections are always prioritized
+    // before deeper bounces if the MAX_VIRTUAL_GHOSTS safety cap is reached.
+    let head = 0;
+    while (head < queue.length) {
+      if (this.ghosts.length >= MAX_VIRTUAL_GHOSTS) {
+        this.lastBuildCapped = true;
+        break;
+      }
+
+      const node = queue[head++];
+      if (node.depth >= this.maxDepth) continue;
+
+      const nextDepth = node.depth + 1;
+      const seenList = seenBySource.get(node.sourceObj.id)!;
+
+      for (const mirror of mirrors) {
+        if (this.ghosts.length >= MAX_VIRTUAL_GHOSTS) {
+          this.lastBuildCapped = true;
+          break;
+        }
+
+        // Self-reflection loop prevention: mirror cannot reflect its own direct reflection
+        if (mirror.id === node.lastMirrorId) continue;
+
+        const plane = mirror.getPlane();
+        const dist = plane.distanceToPoint(node.worldPosition);
+
+        // One-sided validity check: only reflect if point lies on active front reflective face
+        if (dist <= 0.01) continue;
+
+        // Mathematical reflected position: P' = P - 2 * dist * normal
+        const reflectedPos = mirror.reflectPoint(node.worldPosition);
+        if (
+          !Number.isFinite(reflectedPos.x) ||
+          !Number.isFinite(reflectedPos.y) ||
+          !Number.isFinite(reflectedPos.z)
+        ) {
+          continue;
+        }
+
+        const surfacePoint = new THREE.Vector3().lerpVectors(node.worldPosition, reflectedPos, 0.5);
+
+        // Mathematical reflected orientation via Householder matrix
+        const normal = plane.normal.clone().normalize();
+        const nodeMatrix = new THREE.Matrix4().makeRotationFromQuaternion(node.worldQuaternion);
+        const refMatrix = this.computeReflectionMatrix(normal);
+        const reflectedRotMatrix = refMatrix.clone().multiply(nodeMatrix).multiply(refMatrix);
+        const reflectedQuat = new THREE.Quaternion().setFromRotationMatrix(reflectedRotMatrix);
+
+        if (this.isDuplicateTransform(seenList, reflectedPos, reflectedQuat)) {
+          continue;
+        }
+        seenList.push({ pos: reflectedPos, quat: reflectedQuat });
+
+        const depthDecay = Math.pow(0.65, nextDepth - 1);
+        const baseOpacity = isOptical ? 0.70 : 0.45;
+        const opacity = Math.max(0.06, baseOpacity * depthDecay);
+
+        const isCube = node.sourceObj.shape === 'cube';
+        const ghostGeo = isCube ? this.boxGeo : this.sphereGeo;
+
+        const matKey = `${node.sourceObj.color}_${nextDepth}_${isOptical ? 1 : 0}`;
+        let ghostMat = ghostMatCache.get(matKey);
+        if (!ghostMat) {
+          ghostMat = new THREE.MeshStandardMaterial({
+            color: node.sourceObj.color,
+            transparent: true,
+            opacity,
+            roughness: 0.2,
+            metalness: 0.15,
+            emissive: isOptical ? 0x071e3d : 0x0284c7,
+            emissiveIntensity: (isOptical ? 0.25 : 0.18) * depthDecay,
+            depthTest: !isOptical,
+            stencilWrite: isOptical,
+            stencilWriteMask: 0x00,
+            stencilRef: 1,
+            stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
+            stencilFuncMask: 0xff
+          });
+          ghostMatCache.set(matKey, ghostMat);
+          this.allocatedMaterials.push(ghostMat);
+        }
+
+        const ghostMesh = new THREE.Mesh(ghostGeo, ghostMat);
+        ghostMesh.position.copy(reflectedPos);
+        ghostMesh.quaternion.copy(reflectedQuat);
+        ghostMesh.scale.copy(node.sourceObj.scale);
+        ghostMesh.renderOrder = isOptical ? 2 : 0;
+
+        const outlineGeo = isCube ? this.boxEdges : this.sphereEdges;
+        let outlineMat = outlineMatCache.get(nextDepth);
+        if (!outlineMat) {
+          outlineMat = new THREE.LineBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: Math.max(0.08, (isOptical ? 0.75 : 0.45) * depthDecay),
+            depthTest: !isOptical,
+            stencilWrite: isOptical,
+            stencilWriteMask: 0x00,
+            stencilRef: 1,
+            stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
+            stencilFuncMask: 0xff
+          });
+          outlineMatCache.set(nextDepth, outlineMat);
+          this.allocatedMaterials.push(outlineMat);
+        }
+
+        const ghostOutline = new THREE.LineSegments(outlineGeo, outlineMat);
+        ghostOutline.renderOrder = isOptical ? 2 : 0;
+        ghostMesh.add(ghostOutline);
+
+        // Ray connecting parent position to mirror surface to reflection
+        const rayGeo = new THREE.BufferGeometry().setFromPoints([
+          node.worldPosition.clone(),
+          surfacePoint,
+          reflectedPos
+        ]);
+        const rayLine = new THREE.Line(rayGeo, this.rayMat);
+        rayLine.computeLineDistances();
+        rayLine.visible = !isOptical;
+
+        this.group.add(ghostMesh);
+        this.group.add(rayLine);
+
+        this.ghosts.push({
+          mesh: ghostMesh,
+          outline: ghostOutline,
+          rayLine
+        });
+
+        if (nextDepth < this.maxDepth) {
+          queue.push({
+            sourceObj: node.sourceObj,
+            worldPosition: reflectedPos,
+            worldQuaternion: reflectedQuat,
+            depth: nextDepth,
+            lastMirrorId: mirror.id,
+            mirrorPath: [...node.mirrorPath, mirror.id]
+          });
+        }
+      }
     }
   }
 
-  /**
-   * Recursively evaluates reflections across active mirrors up to maxDepth.
-   * Prevents self-reflection infinite loops by ensuring a mirror never reflects
-   * its own direct child ghost back into itself.
-   */
-  private evaluateReflectionTree(node: ReflectionNode, mirrors: Mirror[]): void {
-    if (node.depth >= this.maxDepth) return;
-
-    const nextDepth = node.depth + 1;
-    const isOptical = this.mode === 'optical';
-
-    for (const mirror of mirrors) {
-      // Self-reflection loop prevention: mirror cannot reflect its own direct reflection
-      if (mirror.id === node.lastMirrorId) continue;
-
-      const plane = mirror.getPlane();
-      const dist = plane.distanceToPoint(node.worldPosition);
-
-      // One-sided validity check: only reflect if point lies on active front reflective face
-      if (dist <= 0.01) continue;
-
-      // Mathematical reflected position: P' = P - 2 * dist * normal
-      const reflectedPos = mirror.reflectPoint(node.worldPosition);
-      const surfacePoint = new THREE.Vector3().lerpVectors(node.worldPosition, reflectedPos, 0.5);
-
-      // Mathematical reflected orientation via Householder matrix
-      const normal = plane.normal.clone().normalize();
-      const nodeMatrix = new THREE.Matrix4().makeRotationFromQuaternion(node.worldQuaternion);
-      const refMatrix = this.computeReflectionMatrix(normal);
-      const reflectedRotMatrix = refMatrix.clone().multiply(nodeMatrix).multiply(refMatrix);
-      const reflectedQuat = new THREE.Quaternion().setFromRotationMatrix(reflectedRotMatrix);
-
-      // Optical attenuation formula scaling smoothly to depth 4: 0.45 * Math.pow(0.65, depth - 1)
-      const depthDecay = Math.pow(0.65, nextDepth - 1);
-      const baseOpacity = isOptical ? 0.70 : 0.45;
-      const opacity = baseOpacity * depthDecay;
-
-      const isCube = node.sourceObj.shape === 'cube';
-      const ghostGeo = isCube ? this.boxGeo : this.sphereGeo;
-
-      const ghostMat = new THREE.MeshStandardMaterial({
-        color: node.sourceObj.color,
-        transparent: true,
-        opacity,
-        roughness: 0.2,
-        metalness: 0.15,
-        emissive: isOptical ? 0x071e3d : 0x0284c7,
-        emissiveIntensity: (isOptical ? 0.25 : 0.18) * depthDecay,
-        depthTest: !isOptical,
-        stencilWrite: isOptical,
-        stencilWriteMask: 0x00,
-        stencilRef: 1,
-        stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
-        stencilFuncMask: 0xff
-      });
-
-      const ghostMesh = new THREE.Mesh(ghostGeo, ghostMat);
-      ghostMesh.position.copy(reflectedPos);
-      ghostMesh.quaternion.copy(reflectedQuat);
-      ghostMesh.scale.copy(node.sourceObj.scale);
-      ghostMesh.renderOrder = isOptical ? 2 : 0;
-
-      const outlineGeo = isCube ? this.boxEdges : this.sphereEdges;
-      const outlineMat = new THREE.LineBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: (isOptical ? 0.75 : 0.45) * depthDecay,
-        depthTest: !isOptical,
-        stencilWrite: isOptical,
-        stencilWriteMask: 0x00,
-        stencilRef: 1,
-        stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
-        stencilFuncMask: 0xff
-      });
-      const ghostOutline = new THREE.LineSegments(outlineGeo, outlineMat);
-      ghostOutline.renderOrder = isOptical ? 2 : 0;
-      ghostMesh.add(ghostOutline);
-
-      // Ray connecting parent position to mirror surface to reflection
-      const rayGeo = new THREE.BufferGeometry().setFromPoints([
-        node.worldPosition.clone(),
-        surfacePoint,
-        reflectedPos
-      ]);
-      const rayLine = new THREE.Line(rayGeo, this.rayMat);
-      rayLine.computeLineDistances();
-      rayLine.visible = !isOptical;
-
-      this.group.add(ghostMesh);
-      this.group.add(rayLine);
-
-      this.ghosts.push({
-        mesh: ghostMesh,
-        outline: ghostOutline,
-        rayLine
-      });
-
-      // Recurse to generate subsequent reflections across other mirrors
-      const childNode: ReflectionNode = {
-        sourceObj: node.sourceObj,
-        worldPosition: reflectedPos,
-        worldQuaternion: reflectedQuat,
-        depth: nextDepth,
-        lastMirrorId: mirror.id,
-        mirrorPath: [...node.mirrorPath, mirror.id]
-      };
-
-      this.evaluateReflectionTree(childNode, mirrors);
+  private isDuplicateTransform(
+    seenList: SeenTransform[],
+    pos: THREE.Vector3,
+    quat: THREE.Quaternion
+  ): boolean {
+    for (const entry of seenList) {
+      if (pos.distanceToSquared(entry.pos) < 1e-4 && Math.abs(quat.dot(entry.quat)) > 0.999) {
+        return true;
+      }
     }
+    return false;
   }
 
   private computeReflectionMatrix(normal: THREE.Vector3): THREE.Matrix4 {
@@ -267,20 +341,14 @@ export class ChamberManager {
     for (const g of this.ghosts) {
       this.group.remove(g.mesh);
       this.group.remove(g.rayLine);
-
-      if (Array.isArray(g.mesh.material)) {
-        g.mesh.material.forEach((m) => m.dispose());
-      } else {
-        g.mesh.material.dispose();
-      }
-      if (Array.isArray(g.outline.material)) {
-        g.outline.material.forEach((m) => m.dispose());
-      } else {
-        g.outline.material.dispose();
-      }
       g.rayLine.geometry.dispose();
     }
     this.ghosts = [];
+
+    for (const mat of this.allocatedMaterials) {
+      mat.dispose();
+    }
+    this.allocatedMaterials = [];
   }
 
   public dispose(): void {

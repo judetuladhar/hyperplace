@@ -12,7 +12,8 @@ export interface ActiveRotationAxis {
 export interface WorkspaceEntity {
   readonly id: string;
   name: string;
-  readonly kind: 'mirror' | 'reference';
+  readonly kind: 'mirror' | 'reference' | 'group';
+  parentId?: string;
   readonly position: THREE.Vector3;
   readonly rotation: THREE.Euler;
   readonly scale: THREE.Vector3;

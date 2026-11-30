@@ -25,9 +25,11 @@ export class MirrorView {
   public isVertexEditMode = false;
   private selectedVertexIndex: number | null = null;
   private displayMode: MirrorDisplayMode = 'optical';
+  private lastVerticesVersion = 0;
 
   constructor(mirror: Mirror) {
     this.mirror = mirror;
+    this.lastVerticesVersion = mirror.verticesVersion;
     this.group = new THREE.Group();
     this.group.name = `MirrorView_${mirror.id}`;
     this.group.userData = { entityId: mirror.id, isMirror: true };
@@ -68,7 +70,7 @@ export class MirrorView {
     this.group.add(this.edgeLine);
 
     // Opaque non-reflective dark backing plate (strictly one-sided mirror back)
-    const backingGeo = new THREE.BoxGeometry(2, 2, 0.03);
+    const backingGeo = this.buildBackingGeometry(mirror.localVertices);
     this.backingMaterial = new THREE.MeshStandardMaterial({
       color: 0x141a24,
       metalness: 0.1,
@@ -76,7 +78,7 @@ export class MirrorView {
       side: THREE.FrontSide
     });
     this.backingMesh = new THREE.Mesh(backingGeo, this.backingMaterial);
-    this.backingMesh.position.set(0, 0, -0.016);
+    this.backingMesh.position.set(0, 0, -0.031);
     this.backingMesh.castShadow = true;
     this.backingMesh.receiveShadow = true;
     this.backingMesh.renderOrder = 0;
@@ -192,22 +194,24 @@ export class MirrorView {
     this.edgeLine.geometry.dispose();
     this.edgeLine.geometry = this.buildEdgeGeometry(vertices);
 
-    // Update backing geometry size
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    for (const v of vertices) {
-      if (v.x < minX) minX = v.x;
-      if (v.x > maxX) maxX = v.x;
-      if (v.y < minY) minY = v.y;
-      if (v.y > maxY) maxY = v.y;
-    }
-    const width = Math.max(0.2, maxX - minX);
-    const height = Math.max(0.2, maxY - minY);
     this.backingMesh.geometry.dispose();
-    this.backingMesh.geometry = new THREE.BoxGeometry(width, height, 0.03);
-    this.backingMesh.position.set((minX + maxX) / 2, (minY + maxY) / 2, -0.016);
+    this.backingMesh.geometry = this.buildBackingGeometry(vertices);
+    this.backingMesh.position.set(0, 0, -0.031);
 
     this.rebuildVertexHandles();
+  }
+
+  private buildBackingGeometry(vertices: THREE.Vector3[]): THREE.BufferGeometry {
+    if (vertices.length < 3) {
+      return new THREE.BoxGeometry(2, 2, 0.03);
+    }
+    const shape = new THREE.Shape();
+    shape.moveTo(vertices[0].x, vertices[0].y);
+    for (let i = 1; i < vertices.length; i++) {
+      shape.lineTo(vertices[i].x, vertices[i].y);
+    }
+    shape.closePath();
+    return new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: false });
   }
 
   public rebuildVertexHandles(): void {
@@ -261,6 +265,10 @@ export class MirrorView {
     this.group.position.copy(this.mirror.position);
     this.group.rotation.copy(this.mirror.rotation);
     this.group.scale.copy(this.mirror.scale);
+    if (this.lastVerticesVersion !== this.mirror.verticesVersion) {
+      this.lastVerticesVersion = this.mirror.verticesVersion;
+      this.rebuildFromVertices();
+    }
   }
 
   public syncToModel(): void {

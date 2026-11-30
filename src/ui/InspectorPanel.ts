@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { WorkspaceState } from '../core/state/WorkspaceState';
 import { WorkspaceEntity, RotationAxisMode } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
+import {
+  MirrorGroup,
+  WEDGE_MIN_ANGLE,
+  WEDGE_MAX_ANGLE,
+  CORNER_MIN_ANGLE,
+  CORNER_MAX_ANGLE
+} from '../core/models/MirrorGroup';
 import { captureTransformSnapshot, TransformSnapshot, TransformCommand } from '../core/history/Command';
 import { InteractionManager } from '../rendering/InteractionManager';
 
@@ -82,6 +89,30 @@ export class InspectorPanel {
           <span class="property-label">Plane Equation</span>
           <div class="plane-formula">
             <code id="disp-plane">${normal.x.toFixed(2)}x + ${normal.y.toFixed(2)}y + ${normal.z.toFixed(2)}z + ${plane.constant.toFixed(2)} = 0</code>
+          </div>
+        </div>
+      `;
+    } else if (selected instanceof MirrorGroup) {
+      const isWedge = selected.templateType === 'wedge';
+      const minAngle = isWedge ? WEDGE_MIN_ANGLE : CORNER_MIN_ANGLE;
+      const maxAngle = isWedge ? WEDGE_MAX_ANGLE : CORNER_MAX_ANGLE;
+      const presets = isWedge ? [90, 60, 45, 36] : [90, 72];
+      const angleLabel = isWedge ? 'Dihedral Angle (deg)' : 'Pairwise Dihedral Angle (deg)';
+
+      mirrorTelemetryHtml = `
+        <div class="property-group">
+          <span class="property-label">${angleLabel}</span>
+          <div class="template-angle-row">
+            <input type="range" id="inp-group-angle-range" class="template-angle-slider" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(0)}" />
+            <input type="number" id="inp-group-angle-num" class="template-angle-num" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(1)}" />
+          </div>
+          <div class="template-preset-row">
+            ${presets
+              .map(
+                (deg) =>
+                  `<button type="button" class="template-preset-btn ${Math.abs(selected.dihedralAngleDeg - deg) < 0.1 ? 'active' : ''}" data-angle-preset="${deg}">${deg}&deg;</button>`
+              )
+              .join('')}
           </div>
         </div>
       `;
@@ -351,6 +382,80 @@ export class InspectorPanel {
     this.container.querySelector('#btn-rot-step-pos-15')?.addEventListener('click', () => applyStepRotation(15));
     this.container.querySelector('#btn-rot-step-pos-45')?.addEventListener('click', () => applyStepRotation(45));
 
+    if (selected instanceof MirrorGroup) {
+      const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;
+      const numInput = this.container.querySelector('#inp-group-angle-num') as HTMLInputElement | null;
+      let angleDragBefore: TransformSnapshot | null = null;
+
+      const commitAngleHistory = (before: TransformSnapshot | null, angleVal: number) => {
+        if (!before) return;
+        const after = captureTransformSnapshot(selected);
+        if (before.dihedralAngleDeg !== after.dihedralAngleDeg) {
+          this.workspaceState.history.push(
+            new TransformCommand(
+              this.workspaceState,
+              selected.id,
+              before,
+              after,
+              `Set ${selected.name} angle to ${angleVal.toFixed(1)} deg`
+            )
+          );
+        }
+      };
+
+      if (rangeInput) {
+        rangeInput.addEventListener('pointerdown', () => {
+          angleDragBefore = captureTransformSnapshot(selected);
+        });
+        rangeInput.addEventListener('input', () => {
+          const val = parseFloat(rangeInput.value);
+          if (Number.isFinite(val)) {
+            this.workspaceState.updateGroupAngle(selected, val);
+            if (numInput) numInput.value = val.toFixed(1);
+          }
+        });
+        rangeInput.addEventListener('change', () => {
+          const val = parseFloat(rangeInput.value);
+          if (Number.isFinite(val)) {
+            commitAngleHistory(angleDragBefore, val);
+          }
+          angleDragBefore = null;
+        });
+      }
+
+      if (numInput) {
+        numInput.addEventListener('focus', () => {
+          this.isEditingInputField = true;
+          angleDragBefore = captureTransformSnapshot(selected);
+        });
+        numInput.addEventListener('blur', () => {
+          this.isEditingInputField = false;
+          const val = parseFloat(numInput.value);
+          if (Number.isFinite(val)) {
+            this.workspaceState.updateGroupAngle(selected, val);
+            commitAngleHistory(angleDragBefore, selected.dihedralAngleDeg);
+          }
+          angleDragBefore = null;
+          this.syncInputs(selected);
+        });
+        numInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') numInput.blur();
+        });
+      }
+
+      const presetBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-angle-preset]');
+      presetBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = parseFloat(btn.getAttribute('data-angle-preset') ?? '60');
+          if (!Number.isFinite(val)) return;
+          const before = captureTransformSnapshot(selected);
+          this.workspaceState.updateGroupAngle(selected, val);
+          commitAngleHistory(before, val);
+          this.syncInputs(selected);
+        });
+      });
+    }
+
     const inputs = this.container.querySelectorAll<HTMLInputElement>('.transform-input');
     inputs.forEach((input) => {
       input.addEventListener('focus', () => {
@@ -573,6 +678,20 @@ export class InspectorPanel {
       if (elPlane) {
         elPlane.textContent = `${normal.x.toFixed(2)}x + ${normal.y.toFixed(2)}y + ${normal.z.toFixed(2)}z + ${plane.constant.toFixed(2)} = 0`;
       }
+    } else if (entity instanceof MirrorGroup) {
+      const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;
+      const numInput = this.container.querySelector('#inp-group-angle-num') as HTMLInputElement | null;
+      if (rangeInput && document.activeElement !== rangeInput) {
+        rangeInput.value = entity.dihedralAngleDeg.toFixed(0);
+      }
+      if (numInput && document.activeElement !== numInput) {
+        numInput.value = entity.dihedralAngleDeg.toFixed(1);
+      }
+      const presetBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-angle-preset]');
+      presetBtns.forEach((btn) => {
+        const preset = parseFloat(btn.getAttribute('data-angle-preset') ?? '0');
+        btn.classList.toggle('active', Math.abs(entity.dihedralAngleDeg - preset) < 0.1);
+      });
     }
   }
 

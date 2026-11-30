@@ -1,5 +1,6 @@
 import { InteractionManager } from '../rendering/InteractionManager';
 import { MirrorDisplayMode } from '../rendering/MirrorView';
+import { MIN_REFLECTION_DEPTH, MAX_REFLECTION_DEPTH } from '../rendering/ChamberManager';
 
 export type EnvironmentTheme = 'dark' | 'slate' | 'bright';
 
@@ -26,10 +27,7 @@ export class TopToolbar {
   private modeChambersBtn!: HTMLButtonElement;
   private modeOffBtn!: HTMLButtonElement;
 
-  private depth1Btn!: HTMLButtonElement;
-  private depth2Btn!: HTMLButtonElement;
-  private depth3Btn!: HTMLButtonElement;
-  private depth4Btn!: HTMLButtonElement;
+  private readonly depthButtons: Map<number, HTMLButtonElement> = new Map();
 
   private currentTheme: EnvironmentTheme = 'dark';
   private currentMirrorMode: MirrorDisplayMode = 'optical';
@@ -127,12 +125,14 @@ export class TopToolbar {
 
         <div class="header-vdivider"></div>
 
-        <div class="tool-segmented-group" role="group" aria-label="Reflection recursion depth">
+        <div class="tool-segmented-group depth-group" role="group" aria-label="Reflection recursion depth">
           <span class="segment-label">Depth</span>
           <button id="btn-depth-1" class="tool-segment-btn" title="Reflection depth: 1 pass">1</button>
           <button id="btn-depth-2" class="tool-segment-btn active" title="Reflection depth: 2 passes (supports corner mirror chambers)">2</button>
-          <button id="btn-depth-3" class="tool-segment-btn" title="Reflection depth: 3 passes (deep multi-chamber recursion)">3</button>
+          <button id="btn-depth-3" class="tool-segment-btn" title="Reflection depth: 3 passes (multi-chamber recursion)">3</button>
           <button id="btn-depth-4" class="tool-segment-btn" title="Reflection depth: 4 passes (high-order recursive chambers)">4</button>
+          <button id="btn-depth-5" class="tool-segment-btn" title="Reflection depth: 5 passes (deep cavity propagation)">5</button>
+          <button id="btn-depth-6" class="tool-segment-btn" title="Reflection depth: 6 passes (maximum depth, auto-pruned for performance)">6</button>
         </div>
       </div>
 
@@ -161,10 +161,13 @@ export class TopToolbar {
     this.modeChambersBtn = this.container.querySelector('#btn-mirror-chambers') as HTMLButtonElement;
     this.modeOffBtn = this.container.querySelector('#btn-mirror-off') as HTMLButtonElement;
 
-    this.depth1Btn = this.container.querySelector('#btn-depth-1') as HTMLButtonElement;
-    this.depth2Btn = this.container.querySelector('#btn-depth-2') as HTMLButtonElement;
-    this.depth3Btn = this.container.querySelector('#btn-depth-3') as HTMLButtonElement;
-    this.depth4Btn = this.container.querySelector('#btn-depth-4') as HTMLButtonElement;
+    this.depthButtons.clear();
+    for (let d = MIN_REFLECTION_DEPTH; d <= MAX_REFLECTION_DEPTH; d++) {
+      const btn = this.container.querySelector(`#btn-depth-${d}`) as HTMLButtonElement | null;
+      if (btn) {
+        this.depthButtons.set(d, btn);
+      }
+    }
   }
 
   private bindEvents(): void {
@@ -190,10 +193,9 @@ export class TopToolbar {
     this.modeChambersBtn.addEventListener('click', () => this.setMirrorMode('chambers'));
     this.modeOffBtn.addEventListener('click', () => this.setMirrorMode('disabled'));
 
-    this.depth1Btn.addEventListener('click', () => this.setDepth(1));
-    this.depth2Btn.addEventListener('click', () => this.setDepth(2));
-    this.depth3Btn.addEventListener('click', () => this.setDepth(3));
-    this.depth4Btn.addEventListener('click', () => this.setDepth(4));
+    for (const [depth, btn] of this.depthButtons.entries()) {
+      btn.addEventListener('click', () => this.setDepth(depth));
+    }
 
     this.themeBtn.addEventListener('click', () => {
       if (this.currentTheme === 'dark') {
@@ -231,14 +233,14 @@ export class TopToolbar {
   }
 
   public setDepth(depth: number): void {
-    this.currentDepth = depth;
-    this.depth1Btn.classList.toggle('active', depth === 1);
-    this.depth2Btn.classList.toggle('active', depth === 2);
-    this.depth3Btn.classList.toggle('active', depth === 3);
-    this.depth4Btn.classList.toggle('active', depth === 4);
+    const clamped = Math.max(MIN_REFLECTION_DEPTH, Math.min(MAX_REFLECTION_DEPTH, Math.round(depth)));
+    this.currentDepth = clamped;
+    for (const [btnDepth, btn] of this.depthButtons.entries()) {
+      btn.classList.toggle('active', btnDepth === clamped);
+    }
 
     if (this.onDepthChange) {
-      this.onDepthChange(depth);
+      this.onDepthChange(clamped);
     }
   }
 

@@ -194,6 +194,12 @@ body.theme-bright .tool-segment-btn.active {
   color: #0f172a;
 }
 
+.depth-group .tool-segment-btn {
+  padding: 5px 8px;
+  min-width: 26px;
+  justify-content: center;
+}
+
 .tool-svg {
   width: 14px;
   height: 14px;
@@ -352,6 +358,21 @@ body.theme-bright .tool-segment-btn.active {
   gap: 5px;
 }
 
+.template-section-label {
+  margin-top: 10px;
+}
+
+.spawn-template-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.spawn-template-btn {
+  padding: 7px 4px;
+  font-size: 10.5px;
+}
+
 .spawn-btn {
   display: flex;
   flex-direction: column;
@@ -423,6 +444,96 @@ body.theme-bright .tool-segment-btn.active {
 .tree-item.selected {
   background: #1e293b;
   border-color: #334155;
+}
+
+.tree-child-item {
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 1px solid #334155;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.tree-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 150ms var(--ease-snappy), color 150ms var(--ease-snappy);
+}
+
+.tree-expand-btn:hover {
+  color: var(--text-main);
+}
+
+.tree-expand-btn.expanded {
+  transform: rotate(90deg);
+}
+
+.tree-expand-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.template-angle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.template-angle-slider {
+  flex: 1;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.template-angle-num {
+  width: 58px;
+  background: var(--input-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 4px 6px;
+  text-align: right;
+}
+
+.template-preset-row {
+  display: flex;
+  gap: 4px;
+}
+
+.template-preset-btn {
+  flex: 1;
+  background: var(--input-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 6px;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-snappy), border-color 150ms var(--ease-snappy), color 150ms var(--ease-snappy);
+}
+
+.template-preset-btn:hover {
+  color: var(--text-main);
+  border-color: #334155;
+}
+
+.template-preset-btn.active {
+  background: #1e293b;
+  border-color: var(--accent-primary);
+  color: var(--text-main);
 }
 
 .tree-item-main {

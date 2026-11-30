@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { WorkspaceEntity } from '../models/Entity';
 import { Mirror, MirrorConfig } from '../models/Mirror';
+import {
+  MirrorGroup,
+  MirrorGroupTemplateType,
+  computeWedgeMirrorSpecs,
+  computeCornerMirrorSpecs
+} from '../models/MirrorGroup';
 import { ReferenceObject, ReferenceObjectConfig, ReferenceShape } from '../models/ReferenceObject';
 import { HistoryManager } from '../history/HistoryManager';
 import { AddEntityCommand, RemoveEntityCommand, BatchCommand } from '../history/Command';
@@ -13,9 +19,12 @@ export class WorkspaceState {
 
   private readonly entities: Map<string, WorkspaceEntity> = new Map();
   private readonly entityUnsubscribers: Map<string, () => void> = new Map();
+  private readonly lastGroupAngles: Map<string, number> = new Map();
   private selectedEntityId: string | null = null;
   private mirrorCounter = 1;
+  private groupCounter = 1;
   private refCounter = 1;
+  private isSyncingGroup = false;
 
   private readonly entityAddedListeners: Set<WorkspaceListener<WorkspaceEntity>> = new Set();
   private readonly entityRemovedListeners: Set<WorkspaceListener<string>> = new Set();
@@ -137,6 +146,132 @@ export class WorkspaceState {
     return refObj;
   }
 
+  public createMirrorWedgeGroup(angleDeg = 60, position?: THREE.Vector3): MirrorGroup {
+    return this.createMirrorGroupTemplate('wedge', angleDeg, position ?? new THREE.Vector3(0, 1.0, 0));
+  }
+
+  public createMirrorCornerGroup(angleDeg = 90, position?: THREE.Vector3): MirrorGroup {
+    return this.createMirrorGroupTemplate('corner', angleDeg, position ?? new THREE.Vector3(0, 0.0, 0));
+  }
+
+  private createMirrorGroupTemplate(
+    templateType: MirrorGroupTemplateType,
+    angleDeg: number,
+    position: THREE.Vector3
+  ): MirrorGroup {
+    const label = templateType === 'wedge' ? '2-Mirror Wedge' : '3-Mirror Corner';
+    const group = new MirrorGroup({
+      name: `${label} ${this.groupCounter++}`,
+      templateType,
+      dihedralAngleDeg: angleDeg,
+      position: position.clone()
+    });
+
+    const specs =
+      templateType === 'wedge'
+        ? computeWedgeMirrorSpecs(group.dihedralAngleDeg)
+        : computeCornerMirrorSpecs(group.dihedralAngleDeg);
+
+    const children: Mirror[] = [];
+    for (const spec of specs) {
+      const child = new Mirror({
+        name: spec.name,
+        parentId: group.id,
+        localVertices: spec.localVertices,
+        position: spec.position.clone(),
+        rotation: spec.rotation.clone(),
+        scale: spec.scale.clone(),
+        zeroThickness: true
+      });
+      group.childIds.push(child.id);
+      group.childLocalTransforms.set(child.id, {
+        position: spec.position.clone(),
+        rotation: spec.rotation.clone(),
+        scale: spec.scale.clone()
+      });
+      children.push(child);
+    }
+
+    this.registerEntity(group);
+    for (const child of children) {
+      this.registerEntity(child);
+    }
+
+    this.syncGroupChildren(group, false);
+
+    if (!this.history.isBusy()) {
+      const commands = [
+        new AddEntityCommand(this, group, `Create ${group.name}`),
+        ...children.map((c) => new AddEntityCommand(this, c, `Create ${c.name}`))
+      ];
+      this.history.push(new BatchCommand(commands, `Create ${group.name}`));
+    }
+
+    this.selectEntity(group.id);
+    return group;
+  }
+
+  public updateGroupAngle(group: MirrorGroup, angleDeg: number): void {
+    const clamped = group.clampAngle(angleDeg);
+    if (Math.abs(group.dihedralAngleDeg - clamped) < 1e-4) return;
+    group.dihedralAngleDeg = clamped;
+    this.syncGroupChildren(group, true);
+    group.notifyChanged();
+  }
+
+  public syncGroupChildren(group: MirrorGroup, recomputeTemplate = false): void {
+    if (this.isSyncingGroup) return;
+    this.isSyncingGroup = true;
+    try {
+      this.lastGroupAngles.set(group.id, group.dihedralAngleDeg);
+
+      if (recomputeTemplate) {
+        const specs =
+          group.templateType === 'wedge'
+            ? computeWedgeMirrorSpecs(group.dihedralAngleDeg)
+            : computeCornerMirrorSpecs(group.dihedralAngleDeg);
+
+        for (let i = 0; i < group.childIds.length && i < specs.length; i++) {
+          const childId = group.childIds[i];
+          const spec = specs[i];
+          group.childLocalTransforms.set(childId, {
+            position: spec.position.clone(),
+            rotation: spec.rotation.clone(),
+            scale: spec.scale.clone()
+          });
+          const child = this.entities.get(childId);
+          if (child instanceof Mirror && spec.localVertices) {
+            child.setLocalVertices(spec.localVertices);
+          }
+        }
+      }
+
+      const groupMat = group.getMatrix();
+      const childMat = new THREE.Matrix4();
+      const worldMat = new THREE.Matrix4();
+      const worldPos = new THREE.Vector3();
+      const worldQuat = new THREE.Quaternion();
+      const worldScale = new THREE.Vector3();
+      const worldEuler = new THREE.Euler();
+
+      for (const childId of group.childIds) {
+        const child = this.entities.get(childId);
+        const local = group.childLocalTransforms.get(childId);
+        if (!child || !local) continue;
+
+        const localQuat = new THREE.Quaternion().setFromEuler(local.rotation);
+        childMat.compose(local.position, localQuat, local.scale);
+        worldMat.multiplyMatrices(groupMat, childMat);
+        worldMat.decompose(worldPos, worldQuat, worldScale);
+        worldEuler.setFromQuaternion(worldQuat, child.rotation.order);
+
+        child.setTransform(worldPos, worldEuler, worldScale);
+      }
+    } finally {
+      this.isSyncingGroup = false;
+    }
+  }
+
   public addEntity(entity: WorkspaceEntity, select = true): void {
     this.registerEntity(entity);
     if (!this.history.isBusy()) {
@@ -149,10 +284,38 @@ export class WorkspaceState {
 
   private registerEntity(entity: WorkspaceEntity): void {
     this.entities.set(entity.id, entity);
+    if (entity instanceof MirrorGroup) {
+      this.lastGroupAngles.set(entity.id, entity.dihedralAngleDeg);
+    }
 
     this.entityUnsubscribers.get(entity.id)?.();
 
     const unsub = entity.subscribe(() => {
+      if (!this.isSyncingGroup) {
+        if (entity instanceof MirrorGroup) {
+          const prevAngle = this.lastGroupAngles.get(entity.id);
+          const angleChanged = prevAngle !== undefined && Math.abs(prevAngle - entity.dihedralAngleDeg) > 1e-4;
+          this.syncGroupChildren(entity, angleChanged);
+        } else if (entity.parentId) {
+          const parent = this.entities.get(entity.parentId);
+          if (parent instanceof MirrorGroup) {
+            const parentInv = parent.getMatrix().invert();
+            const childQuat = new THREE.Quaternion().setFromEuler(entity.rotation);
+            const childMat = new THREE.Matrix4().compose(entity.position, childQuat, entity.scale);
+            const localMat = new THREE.Matrix4().multiplyMatrices(parentInv, childMat);
+            const localPos = new THREE.Vector3();
+            const localQuat = new THREE.Quaternion();
+            const localScale = new THREE.Vector3();
+            localMat.decompose(localPos, localQuat, localScale);
+            parent.childLocalTransforms.set(entity.id, {
+              position: localPos,
+              rotation: new THREE.Euler().setFromQuaternion(localQuat, entity.rotation.order),
+              scale: localScale
+            });
+          }
+        }
+      }
+
       for (const listener of this.entityUpdatedListeners) {
         listener(entity);
       }
@@ -168,10 +331,45 @@ export class WorkspaceState {
     const entity = this.entities.get(id);
     if (!entity) return;
 
+    if (entity instanceof MirrorGroup) {
+      const existingChildren: WorkspaceEntity[] = [];
+      for (const cid of entity.childIds) {
+        const child = this.entities.get(cid);
+        if (child) existingChildren.push(child);
+      }
+
+      if (!this.history.isBusy()) {
+        const commands = [
+          ...existingChildren.map((c) => new RemoveEntityCommand(this, c, `Remove ${c.name}`)),
+          new RemoveEntityCommand(this, entity, `Remove ${entity.name}`)
+        ];
+        this.history.push(new BatchCommand(commands, `Remove ${entity.name}`));
+      }
+
+      for (const child of existingChildren) {
+        this.deleteEntityInternal(child.id);
+      }
+      this.lastGroupAngles.delete(entity.id);
+      this.deleteEntityInternal(entity.id);
+      return;
+    }
+
+    if (entity.parentId) {
+      const parent = this.entities.get(entity.parentId);
+      if (parent instanceof MirrorGroup) {
+        parent.childIds = parent.childIds.filter((cid) => cid !== id);
+        parent.childLocalTransforms.delete(id);
+      }
+    }
+
     if (!this.history.isBusy()) {
       this.history.push(new RemoveEntityCommand(this, entity));
     }
 
+    this.deleteEntityInternal(id);
+  }
+
+  private deleteEntityInternal(id: string): void {
     const unsub = this.entityUnsubscribers.get(id);
     if (unsub) {
       unsub();
