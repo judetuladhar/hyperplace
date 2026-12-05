@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { WorkspaceEntity, RotationAxisMode, ActiveRotationAxis, rotateEntityAroundAxis } from './Entity';
 
-export type MirrorGroupTemplateType = 'wedge' | 'corner' | 'custom';
+export type MirrorGroupTemplateType = 'wedge' | 'cone' | 'custom';
 export type TemplateAdjustMode = 'symmetric' | 'anchored';
 
 export const WEDGE_MIN_ANGLE = 15;
 export const WEDGE_MAX_ANGLE = 175;
-export const CORNER_MIN_ANGLE = 62;
-export const CORNER_MAX_ANGLE = 170;
+export const CONE_MIN_ANGLE = 62;
+export const CONE_MAX_ANGLE = 170;
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -89,12 +89,12 @@ export function computeWedgeMirrorSpecs(
  * for three mirror planes meeting at the apex (0,0,0) with equal pairwise dihedral
  * angle `angleDeg` (60 < angleDeg < 180) and an open equilateral-triangle front aperture.
  */
-export function computeCornerMirrorSpecs(
+export function computeConeMirrorSpecs(
   angleDeg: number,
   adjustMode: TemplateAdjustMode = 'symmetric',
   edgeLength = 2.0
 ): ChildLocalSpec[] {
-  const clamped = Math.max(CORNER_MIN_ANGLE, Math.min(CORNER_MAX_ANGLE, angleDeg));
+  const clamped = Math.max(CONE_MIN_ANGLE, Math.min(CONE_MAX_ANGLE, angleDeg));
   const theta = (clamped * Math.PI) / 180;
 
   const axis = new THREE.Vector3(1, 1, 1).normalize();
@@ -116,23 +116,11 @@ export function computeCornerMirrorSpecs(
     normals.push(n);
   }
 
-  const makeRay = (na: THREE.Vector3, nb: THREE.Vector3, oppositeN: THREE.Vector3): THREE.Vector3 => {
-    const ray = na.clone().cross(nb);
-    if (ray.lengthSq() < 1e-10) {
-      return new THREE.Vector3(1, 0, 0);
-    }
-    ray.normalize();
-    if (ray.dot(oppositeN) < 0) {
-      ray.negate();
-    }
-    return ray;
-  };
-
   if (adjustMode === 'anchored') {
     // Rotate the triad so Face 1 sits flat on y = 0 with normal (0, 1, 0)
     // and the Face 1-2 intersection edge aligns with +X (1, 0, 0).
     const n0 = normals[0];
-    const r01Init = makeRay(normals[0], normals[1], normals[2]);
+    const r01Init = makeIntersectionRay(normals[0], normals[1], normals[2]);
     const bSrcX = r01Init.clone().normalize();
     const bSrcY = n0.clone().normalize();
     const bSrcZ = bSrcX.clone().cross(bSrcY).normalize();
@@ -143,9 +131,25 @@ export function computeCornerMirrorSpecs(
     }
   }
 
-  const r12 = makeRay(normals[0], normals[1], normals[2]);
-  const r23 = makeRay(normals[1], normals[2], normals[0]);
-  const r31 = makeRay(normals[2], normals[0], normals[1]);
+  return buildTrihedralSpecsFromNormals(normals, edgeLength);
+}
+
+function makeIntersectionRay(na: THREE.Vector3, nb: THREE.Vector3, oppositeN: THREE.Vector3): THREE.Vector3 {
+  const ray = na.clone().cross(nb);
+  if (ray.lengthSq() < 1e-10) {
+    return new THREE.Vector3(1, 0, 0);
+  }
+  ray.normalize();
+  if (ray.dot(oppositeN) < 0) {
+    ray.negate();
+  }
+  return ray;
+}
+
+function buildTrihedralSpecsFromNormals(normals: THREE.Vector3[], edgeLength: number): ChildLocalSpec[] {
+  const r12 = makeIntersectionRay(normals[0], normals[1], normals[2]);
+  const r23 = makeIntersectionRay(normals[1], normals[2], normals[0]);
+  const r31 = makeIntersectionRay(normals[2], normals[0], normals[1]);
 
   const rayPairs: Array<[THREE.Vector3, THREE.Vector3]> = [
     [r31, r12],
@@ -202,6 +206,34 @@ export function computeCornerMirrorSpecs(
   return specs;
 }
 
+export function computeCoxeterTrihedralSpecs(
+  anglesDeg: [number, number, number],
+  edgeLength = 2.4
+): { specs: ChildLocalSpec[]; inwardAxis: THREE.Vector3 } {
+  const g12 = -Math.cos(THREE.MathUtils.degToRad(anglesDeg[0]));
+  const g13 = -Math.cos(THREE.MathUtils.degToRad(anglesDeg[1]));
+  const g23 = -Math.cos(THREE.MathUtils.degToRad(anglesDeg[2]));
+
+  const n1 = new THREE.Vector3(1, 0, 0);
+  const n2y = Math.sqrt(Math.max(0, 1 - g12 * g12));
+  const n2 = new THREE.Vector3(g12, n2y, 0);
+  const n3y = n2y > 1e-8 ? (g23 - g12 * g13) / n2y : 0;
+  const n3z = Math.sqrt(Math.max(0, 1 - g13 * g13 - n3y * n3y));
+  const n3 = new THREE.Vector3(g13, n3y, n3z);
+
+  const rawAxis = n1.clone().add(n2).add(n3).normalize();
+  const targetAxis = new THREE.Vector3(1, 1, 1).normalize();
+  const alignQuat = new THREE.Quaternion().setFromUnitVectors(rawAxis, targetAxis);
+
+  const normals = [n1, n2, n3].map((n) => n.applyQuaternion(alignQuat).normalize());
+  const inwardAxis = normals[0].clone().add(normals[1]).add(normals[2]).normalize();
+
+  return {
+    specs: buildTrihedralSpecsFromNormals(normals, edgeLength),
+    inwardAxis
+  };
+}
+
 export class MirrorGroup implements WorkspaceEntity {
   public readonly kind = 'group' as const;
   public readonly id: string;
@@ -235,8 +267,8 @@ export class MirrorGroup implements WorkspaceEntity {
       config.name ??
       (config.templateType === 'wedge'
         ? '2-Mirror Wedge'
-        : config.templateType === 'corner'
-          ? '3-Mirror Corner'
+        : config.templateType === 'cone'
+          ? '3-Mirror Cone'
           : 'Custom Group');
 
     const defaultAngle = config.templateType === 'wedge' ? 60 : 90;
@@ -273,8 +305,8 @@ export class MirrorGroup implements WorkspaceEntity {
     if (this.templateType === 'wedge') {
       return Math.max(WEDGE_MIN_ANGLE, Math.min(WEDGE_MAX_ANGLE, angleDeg));
     }
-    if (this.templateType === 'corner') {
-      return Math.max(CORNER_MIN_ANGLE, Math.min(CORNER_MAX_ANGLE, angleDeg));
+    if (this.templateType === 'cone') {
+      return Math.max(CONE_MIN_ANGLE, Math.min(CONE_MAX_ANGLE, angleDeg));
     }
     return angleDeg;
   }

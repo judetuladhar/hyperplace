@@ -7,18 +7,20 @@ import {
   TemplateAdjustMode,
   WEDGE_MIN_ANGLE,
   WEDGE_MAX_ANGLE,
-  CORNER_MIN_ANGLE,
-  CORNER_MAX_ANGLE
+  CONE_MIN_ANGLE,
+  CONE_MAX_ANGLE
 } from '../core/models/MirrorGroup';
-import { classifyWedge, classifyCorner, CoxeterClassification } from '../core/geometry/CoxeterClassifier';
+import { classifyWedge, classifyCone, CoxeterClassification } from '../core/geometry/CoxeterClassifier';
 import { customTemplateStore } from '../core/state/CustomTemplateStore';
 import { captureTransformSnapshot, TransformSnapshot, TransformCommand, BatchCommand } from '../core/history/Command';
 import { InteractionManager } from '../rendering/InteractionManager';
+import { DihedralInfoModal } from './ControlsManualModal';
 
 export class InspectorPanel {
   private readonly container: HTMLElement;
   private readonly workspaceState: WorkspaceState;
   private readonly interactionManager?: InteractionManager;
+  private readonly dihedralInfoModal: DihedralInfoModal;
   private isEditingInputField = false;
   private inputFocusTransform: TransformSnapshot | null = null;
   private inputFocusAnchor: THREE.Vector3 | null = null;
@@ -28,6 +30,7 @@ export class InspectorPanel {
   constructor(parent: HTMLElement, workspaceState: WorkspaceState, interactionManager?: InteractionManager) {
     this.workspaceState = workspaceState;
     this.interactionManager = interactionManager;
+    this.dihedralInfoModal = new DihedralInfoModal(document.body);
 
     this.container = document.createElement('aside');
     this.container.className = 'inspector-panel hidden';
@@ -84,7 +87,7 @@ export class InspectorPanel {
     const nonGroupTargets = targets.filter((e) => !(e instanceof MirrorGroup) && !e.parentId);
     const allMirrors = nonGroupTargets.length >= 2 && nonGroupTargets.every((e) => e instanceof Mirror);
     const canConvertWedge = allMirrors && nonGroupTargets.length === 2;
-    const canConvertCorner = allMirrors && nonGroupTargets.length === 3;
+    const canConvertCone = allMirrors && nonGroupTargets.length === 3;
 
     const centroid = new THREE.Vector3();
     for (const t of targets) {
@@ -127,8 +130,8 @@ export class InspectorPanel {
                   : ''
               }
               ${
-                canConvertCorner
-                  ? `<button id="btn-group-corner" class="axis-inline-btn full-width-btn" type="button" title="Convert 3 selected mirrors into a parametric 3-Mirror Corner">Convert to 3-Mirror Corner</button>`
+                canConvertCone
+                  ? `<button id="btn-group-cone" class="axis-inline-btn full-width-btn" type="button" title="Convert 3 selected mirrors into a parametric 3-Mirror Cone">Convert to 3-Mirror Cone</button>`
                   : ''
               }
             </div>
@@ -177,8 +180,8 @@ export class InspectorPanel {
     this.container.querySelector('#btn-group-wedge')?.addEventListener('click', () => {
       this.workspaceState.groupSelectedEntities('wedge');
     });
-    this.container.querySelector('#btn-group-corner')?.addEventListener('click', () => {
-      this.workspaceState.groupSelectedEntities('corner');
+    this.container.querySelector('#btn-group-cone')?.addEventListener('click', () => {
+      this.workspaceState.groupSelectedEntities('cone');
     });
 
     const applyMultiTranslation = () => {
@@ -244,24 +247,16 @@ export class InspectorPanel {
   }
 
   public update(selected: WorkspaceEntity | null): void {
+    const selectedIds = this.workspaceState.getSelectedEntityIds();
     const selectedEntities = this.workspaceState.getSelectedEntities();
     if (selectedEntities.length > 1) {
       this.renderMultiSelection(selectedEntities);
       return;
     }
 
-    if (!selected) {
-      this.container.classList.remove('hidden');
-      this.container.innerHTML = `
-        <div class="panel-header">
-          <div class="panel-header-title">
-            <span class="panel-title-text">Properties</span>
-          </div>
-        </div>
-        <div class="inspector-empty-state">
-          Select an entity or group to inspect properties.
-        </div>
-      `;
+    if (selectedIds.length === 0 || !selected) {
+      this.container.classList.add('hidden');
+      this.container.innerHTML = '';
       return;
     }
 
@@ -301,7 +296,7 @@ export class InspectorPanel {
     } else if (selected instanceof MirrorGroup) {
       const saveTemplateHtml = `
         <div class="property-group">
-          <button id="btn-ungroup-selected" class="axis-inline-btn full-width-btn" type="button" title="Dissolve group while keeping children in place (Ctrl+Shift+G)">Ungroup (Ctrl+Shift+G)</button>
+          <button id="btn-ungroup-selected" class="axis-inline-btn full-width-btn" type="button" data-tooltip-id="group-actions">Ungroup (Ctrl+Shift+G)</button>
         </div>
         <div class="property-group">
           <span class="property-label">Custom Template</span>
@@ -317,15 +312,45 @@ export class InspectorPanel {
       } else {
         const isWedge = selected.templateType === 'wedge';
         const adjMode = selected.adjustMode;
-        const minAngle = isWedge ? WEDGE_MIN_ANGLE : CORNER_MIN_ANGLE;
-        const maxAngle = isWedge ? WEDGE_MAX_ANGLE : CORNER_MAX_ANGLE;
+        const minAngle = isWedge ? WEDGE_MIN_ANGLE : CONE_MIN_ANGLE;
+        const maxAngle = isWedge ? WEDGE_MAX_ANGLE : CONE_MAX_ANGLE;
         const presets = isWedge ? [90, 60, 45, 36] : [90, 72, 65, 120];
-        const cls = isWedge ? classifyWedge(selected.dihedralAngleDeg) : classifyCorner(selected.dihedralAngleDeg);
-        const angleLabel = isWedge ? 'Dihedral Angle (deg)' : 'Corner Dihedral Angle (deg)';
+        const cls = isWedge ? classifyWedge(selected.dihedralAngleDeg) : classifyCone(selected.dihedralAngleDeg);
+        const angleLabel = isWedge ? 'Dihedral Angle (deg)' : 'Cone Dihedral Angle (deg)';
+
+        const templateAboutHtml = isWedge
+          ? `
+            <div class="template-info-card">
+              <div class="template-info-header">
+                <span class="template-info-title">About this Template</span>
+                <span class="template-info-tag">Dihedral Wedge</span>
+              </div>
+              <p class="template-info-text">
+                Per Roe Goodman's analysis of dihedral reflection groups, two mirrors at angle <code>&theta;</code> close into a finite <code>I<sub>2</sub>(m)</code> tiling of <code>2m</code> chambers when <code>&theta; = 180&deg; / m</code> (90&deg;, 60&deg;, 45&deg;, 36&deg;, 30&deg;).
+              </p>
+              <p class="template-info-tip">
+                Tip: Use <strong>Symmetric</strong> to pivot both faces evenly, or <strong>Anchored</strong> to keep Mirror A fixed.
+              </p>
+            </div>
+          `
+          : `
+            <div class="template-info-card">
+              <div class="template-info-header">
+                <span class="template-info-title">About this Template</span>
+                <span class="template-info-tag">Conical Chamber</span>
+              </div>
+              <p class="template-info-text">
+                A 3-sided conical chamber formed by three planar mirrors meeting at an apex. Per Roe Goodman's analysis of conical reflection groups, equal angles close at <code>90&deg;</code> (<code>(2,2,2)</code>, 8 chambers); asymmetric spherical triples <code>(2,3,3)</code>, <code>(2,3,4)</code>, and <code>(2,3,5)</code> are available in <strong>Presets</strong>.
+              </p>
+              <p class="template-info-tip">
+                Tip: Place a cube or sphere inside the front aperture and switch to <strong>Chambers</strong> mode to inspect the 3D tiling.
+              </p>
+            </div>
+          `;
 
         const modeToggleHtml = `
           <div class="property-group">
-            <span class="property-label">Adjustment Mode</span>
+            <span class="property-label" data-tooltip-id="adjust-mode">Adjustment Mode</span>
             <div class="tool-segmented-group full-width" role="group" aria-label="Template adjustment mode">
               <button id="btn-mode-symmetric" class="tool-segment-btn ${adjMode === 'symmetric' ? 'active' : ''}" type="button" title="Rotate mirrors symmetrically around center/axis">Symmetric</button>
               <button id="btn-mode-anchored" class="tool-segment-btn ${adjMode === 'anchored' ? 'active' : ''}" type="button" title="Keep reference mirror anchored while adjusting others">Anchored</button>
@@ -337,7 +362,22 @@ export class InspectorPanel {
           ${this.renderCoxeterBadgeHtml(cls)}
           ${modeToggleHtml}
           <div class="property-group">
-            <span class="property-label">${angleLabel}</span>
+            <div class="angle-label-row">
+              <span class="property-label">${angleLabel}</span>
+              <button
+                id="btn-dihedral-info"
+                class="info-icon-btn"
+                type="button"
+                title="About dihedral angles and reflection groups"
+                aria-label="About dihedral angles and reflection groups"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+              </button>
+            </div>
             <div class="template-angle-row">
               <input type="range" id="inp-group-angle-range" class="template-angle-slider" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(0)}" />
               <input type="number" id="inp-group-angle-num" class="template-angle-num" min="${minAngle}" max="${maxAngle}" step="0.5" value="${selected.dihedralAngleDeg.toFixed(1)}" />
@@ -351,6 +391,7 @@ export class InspectorPanel {
                 .join('')}
             </div>
           </div>
+          ${templateAboutHtml}
           ${saveTemplateHtml}
         `;
       }
@@ -463,7 +504,7 @@ export class InspectorPanel {
 
         <!-- Rotation Pivot / Arbitrary Axis Section -->
         <div class="property-group">
-          <span class="property-label">Rotation Axis / Pivot</span>
+          <span class="property-label" data-tooltip-id="rotation-axis">Rotation Axis / Pivot</span>
           <div class="tool-segmented-group full-width" role="group" aria-label="Rotation axis mode">
             <button id="btn-axis-center" class="tool-segment-btn ${mode === 'center' ? 'active' : ''}" type="button" title="Center pivot (Origin)">Center</button>
             ${isMirror ? `
@@ -731,6 +772,9 @@ export class InspectorPanel {
           this.syncInputs(selected);
         };
 
+        this.container.querySelector('#btn-dihedral-info')?.addEventListener('click', () => {
+          this.dihedralInfoModal.open();
+        });
         this.container.querySelector('#btn-mode-symmetric')?.addEventListener('click', () => setAdjMode('symmetric'));
         this.container.querySelector('#btn-mode-anchored')?.addEventListener('click', () => setAdjMode('anchored'));
 
@@ -742,7 +786,7 @@ export class InspectorPanel {
           const cls =
             selected.templateType === 'wedge'
               ? classifyWedge(selected.dihedralAngleDeg)
-              : classifyCorner(selected.dihedralAngleDeg);
+              : classifyCone(selected.dihedralAngleDeg);
           this.updateCoxeterBadgeDom(cls);
         };
 
@@ -1027,7 +1071,7 @@ export class InspectorPanel {
       const cls =
         entity.templateType === 'wedge'
           ? classifyWedge(entity.dihedralAngleDeg)
-          : classifyCorner(entity.dihedralAngleDeg);
+          : classifyCone(entity.dihedralAngleDeg);
       this.updateCoxeterBadgeDom(cls);
 
       const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;

@@ -42,10 +42,10 @@ export function classifyWedge(angleDeg: number, toleranceDeg = 0.5): CoxeterClas
 }
 
 /**
- * Classifies an equilateral 3-mirror corner parameterized by a single symmetric
+ * Classifies an equilateral 3-mirror cone parameterized by a single symmetric
  * dihedral angle `angleDeg` between all three mirror pairs.
  */
-export function classifyCorner(angleDeg: number, toleranceDeg = 0.5): CoxeterClassification {
+export function classifyCone(angleDeg: number, toleranceDeg = 0.5): CoxeterClassification {
   if (!Number.isFinite(angleDeg) || angleDeg <= 0) {
     return {
       isFinite: false,
@@ -81,6 +81,6 @@ export function classifyCorner(angleDeg: number, toleranceDeg = 0.5): CoxeterCla
     symbol: 'Non-closing',
     name: 'Infinite',
     chamberCount: null,
-    reason: 'Equilateral 3-mirror corner closes only at 90 deg'
+    reason: 'Equilateral 3-mirror cone closes only at 90 deg'
   };
 }

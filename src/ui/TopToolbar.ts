@@ -1,6 +1,7 @@
 import { InteractionManager } from '../rendering/InteractionManager';
 import { MirrorDisplayMode } from '../rendering/MirrorView';
 import { MIN_REFLECTION_DEPTH, MAX_REFLECTION_DEPTH } from '../rendering/ChamberManager';
+import { ScenePresetId } from '../core/state/WorkspaceState';
 
 export type EnvironmentTheme = 'dark' | 'slate' | 'bright';
 
@@ -20,6 +21,9 @@ export interface TopToolbarOptions {
   onOpenManual?: () => void;
   onGridSettingsChange?: (settings: GridSettings) => void;
   initialGridSettings?: GridSettings;
+  onLoadPreset?: (preset: ScenePresetId) => void;
+  onStartTour?: () => void;
+  onOpenAbout?: () => void;
 }
 
 export class TopToolbar {
@@ -31,14 +35,22 @@ export class TopToolbar {
   private readonly onTogglePresentationMode?: () => void;
   private readonly onOpenManual?: () => void;
   private readonly onGridSettingsChange?: (settings: GridSettings) => void;
+  private readonly onLoadPreset?: (preset: ScenePresetId) => void;
+  private readonly onStartTour?: () => void;
+  private readonly onOpenAbout?: () => void;
+
+  private aboutBtn!: HTMLButtonElement;
 
   private translateBtn!: HTMLButtonElement;
   private rotateBtn!: HTMLButtonElement;
   private scaleBtn!: HTMLButtonElement;
   private themeBtn!: HTMLButtonElement;
+  private presetsBtn!: HTMLButtonElement;
+  private presetsPopover!: HTMLElement;
   private gridBtn!: HTMLButtonElement;
   private gridPopover!: HTMLElement;
   private presentationBtn!: HTMLButtonElement;
+  private tourBtn!: HTMLButtonElement;
   private manualBtn!: HTMLButtonElement;
 
   private modeOpticalBtn!: HTMLButtonElement;
@@ -66,6 +78,9 @@ export class TopToolbar {
     this.onTogglePresentationMode = options.onTogglePresentationMode;
     this.onOpenManual = options.onOpenManual;
     this.onGridSettingsChange = options.onGridSettingsChange;
+    this.onLoadPreset = options.onLoadPreset;
+    this.onStartTour = options.onStartTour;
+    this.onOpenAbout = options.onOpenAbout;
     this.currentDepth = options.initialDepth ?? 2;
     this.gridSettings = options.initialGridSettings
       ? { ...options.initialGridSettings }
@@ -85,13 +100,15 @@ export class TopToolbar {
   private render(): void {
     this.container.innerHTML = `
       <div class="header-left">
-        <span class="app-brand-title">Hyperplace</span>
-        <span class="version-tag">3D Studio</span>
+        <button id="btn-about-hyperplace" class="brand-logo-btn" type="button" data-tooltip-id="about-hyperplace">
+          <span class="app-brand-title">Hyperplace</span>
+          <span class="version-tag">3D Studio</span>
+        </button>
       </div>
 
       <div class="header-center">
         <div class="tool-segmented-group" role="group" aria-label="Transform mode">
-          <button id="btn-mode-translate" class="tool-segment-btn active" title="Translate Tool (Hotkey: T)">
+          <button id="btn-mode-translate" class="tool-segment-btn active" data-tooltip-id="tool-translate">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="5 9 2 12 5 15"></polyline>
               <polyline points="9 5 12 2 15 5"></polyline>
@@ -103,7 +120,7 @@ export class TopToolbar {
             <span>Translate (T)</span>
           </button>
 
-          <button id="btn-mode-rotate" class="tool-segment-btn" title="Rotate Tool (Hotkey: R)">
+          <button id="btn-mode-rotate" class="tool-segment-btn" data-tooltip-id="tool-rotate">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21.5 2v6h-6"></path>
               <path d="M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
@@ -111,7 +128,7 @@ export class TopToolbar {
             <span>Rotate (R)</span>
           </button>
 
-          <button id="btn-mode-scale" class="tool-segment-btn" title="Unilateral Scale Tool (Hotkey: G)">
+          <button id="btn-mode-scale" class="tool-segment-btn" data-tooltip-id="tool-scale">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="15 3 21 3 21 9"></polyline>
               <polyline points="9 21 3 21 3 15"></polyline>
@@ -125,7 +142,7 @@ export class TopToolbar {
         <div class="header-vdivider"></div>
 
         <div class="tool-segmented-group" role="group" aria-label="Mirror reflection display mode">
-          <button id="btn-mirror-optical" class="tool-segment-btn active" title="Clipped Optical View: Reflections masked to physical mirror boundary">
+          <button id="btn-mirror-optical" class="tool-segment-btn active" data-tooltip-id="mode-optical">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
               <circle cx="12" cy="12" r="3"></circle>
@@ -133,7 +150,7 @@ export class TopToolbar {
             <span>Optical</span>
           </button>
 
-          <button id="btn-mirror-chambers" class="tool-segment-btn" title="Chambers Mode: Virtual chamber propagation with optical ray lines">
+          <button id="btn-mirror-chambers" class="tool-segment-btn" data-tooltip-id="mode-chambers">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"></rect>
               <rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2" opacity="0.65"></rect>
@@ -141,7 +158,7 @@ export class TopToolbar {
             <span>Chambers</span>
           </button>
 
-          <button id="btn-mirror-off" class="tool-segment-btn" title="Disabled: Plain geometric planes without reflections">
+          <button id="btn-mirror-off" class="tool-segment-btn" data-tooltip-id="mode-off">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="6" x2="6" y2="18"></line>
               <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -152,7 +169,7 @@ export class TopToolbar {
 
         <div class="header-vdivider"></div>
 
-        <div class="tool-segmented-group depth-group" role="group" aria-label="Reflection recursion depth">
+        <div class="tool-segmented-group depth-group" role="group" aria-label="Reflection recursion depth" data-tooltip-id="reflection-depth">
           <span class="segment-label">Depth</span>
           <button id="btn-depth-dec" class="tool-segment-btn depth-step-btn" type="button" title="Decrease reflection depth">-</button>
           <input id="inp-depth" class="depth-num-input" type="number" min="${MIN_REFLECTION_DEPTH}" max="${MAX_REFLECTION_DEPTH}" value="${this.currentDepth}" aria-label="Reflection depth (${MIN_REFLECTION_DEPTH} to ${MAX_REFLECTION_DEPTH})" title="Reflection depth (${MIN_REFLECTION_DEPTH} to ${MAX_REFLECTION_DEPTH}, auto-capped at 500 virtual instances)" />
@@ -162,7 +179,35 @@ export class TopToolbar {
 
       <div class="header-right">
         <div class="grid-popover-wrapper">
-          <button id="btn-grid-popover" class="theme-cycle-btn" type="button" title="Grid size and reference planes">
+          <button id="btn-presets-popover" class="theme-cycle-btn" type="button" data-tooltip-id="presets">
+            <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+            <span>Presets</span>
+          </button>
+          <div id="presets-popover" class="grid-popover presets-popover hidden" role="dialog" aria-label="Scene presets">
+            <span class="property-label">Quick Scene Presets</span>
+            <div class="presets-popover-list">
+              <button type="button" class="preset-option-btn" data-scene-preset="wedge">
+                <span class="preset-option-title">2-Mirror Wedge (60&deg;)</span>
+                <span class="preset-option-meta">I2(3), 6 chambers</span>
+              </button>
+              <button type="button" class="preset-option-btn" data-scene-preset="octahedral">
+                <span class="preset-option-title">(2,3,4) Octahedral Cone</span>
+                <span class="preset-option-meta">90&deg;, 60&deg;, 45&deg;, 48 chambers</span>
+              </button>
+              <button type="button" class="preset-option-btn" data-scene-preset="icosahedral">
+                <span class="preset-option-title">(2,3,5) Icosahedral Cone</span>
+                <span class="preset-option-meta">90&deg;, 60&deg;, 36&deg;, 120 chambers</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-popover-wrapper">
+          <button id="btn-grid-popover" class="theme-cycle-btn" type="button" data-tooltip-id="grid">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2"></rect>
               <line x1="3" y1="9" x2="21" y2="9"></line>
@@ -203,7 +248,7 @@ export class TopToolbar {
           </div>
         </div>
 
-        <button id="btn-presentation-mode" class="theme-cycle-btn" type="button" title="Presentation Mode (Hotkey: Z)">
+        <button id="btn-presentation-mode" class="theme-cycle-btn" type="button" data-tooltip-id="presentation">
           <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 3 21 3 21 9"></polyline>
             <polyline points="9 21 3 21 3 15"></polyline>
@@ -213,7 +258,15 @@ export class TopToolbar {
           <span>Presentation</span>
         </button>
 
-        <button id="btn-open-manual-toolbar" class="theme-cycle-btn" type="button" title="Open Controls Manual">
+        <button id="btn-start-tour" class="theme-cycle-btn" type="button" data-tooltip-id="tour">
+          <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+          </svg>
+          <span>Tour</span>
+        </button>
+
+        <button id="btn-open-manual-toolbar" class="theme-cycle-btn" type="button" data-tooltip-id="manual">
           <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
@@ -222,7 +275,7 @@ export class TopToolbar {
           <span>Manual</span>
         </button>
 
-        <button id="btn-theme-cycle" class="theme-cycle-btn" title="Switch atmosphere theme">
+        <button id="btn-theme-cycle" class="theme-cycle-btn" data-tooltip-id="theme">
           <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="5"></circle>
             <line x1="12" y1="1" x2="12" y2="3"></line>
@@ -237,13 +290,17 @@ export class TopToolbar {
       </div>
     `;
 
+    this.aboutBtn = this.container.querySelector('#btn-about-hyperplace') as HTMLButtonElement;
     this.translateBtn = this.container.querySelector('#btn-mode-translate') as HTMLButtonElement;
     this.rotateBtn = this.container.querySelector('#btn-mode-rotate') as HTMLButtonElement;
     this.scaleBtn = this.container.querySelector('#btn-mode-scale') as HTMLButtonElement;
     this.themeBtn = this.container.querySelector('#btn-theme-cycle') as HTMLButtonElement;
+    this.presetsBtn = this.container.querySelector('#btn-presets-popover') as HTMLButtonElement;
+    this.presetsPopover = this.container.querySelector('#presets-popover') as HTMLElement;
     this.gridBtn = this.container.querySelector('#btn-grid-popover') as HTMLButtonElement;
     this.gridPopover = this.container.querySelector('#grid-settings-popover') as HTMLElement;
     this.presentationBtn = this.container.querySelector('#btn-presentation-mode') as HTMLButtonElement;
+    this.tourBtn = this.container.querySelector('#btn-start-tour') as HTMLButtonElement;
     this.manualBtn = this.container.querySelector('#btn-open-manual-toolbar') as HTMLButtonElement;
 
     this.modeOpticalBtn = this.container.querySelector('#btn-mirror-optical') as HTMLButtonElement;
@@ -256,6 +313,10 @@ export class TopToolbar {
   }
 
   private bindEvents(): void {
+    this.aboutBtn.addEventListener('click', () => {
+      this.onOpenAbout?.();
+    });
+
     this.translateBtn.addEventListener('click', () => {
       this.interactionManager.setTransformMode('translate');
     });
@@ -309,17 +370,48 @@ export class TopToolbar {
       this.onTogglePresentationMode?.();
     });
 
+    this.tourBtn.addEventListener('click', () => {
+      this.onStartTour?.();
+    });
+
     this.manualBtn.addEventListener('click', () => {
       this.onOpenManual?.();
     });
 
+    this.presetsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.gridPopover.classList.add('hidden');
+      this.presetsPopover.classList.toggle('hidden');
+    });
+
+    this.presetsPopover.querySelectorAll<HTMLButtonElement>('[data-scene-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-scene-preset') as ScenePresetId | null;
+        if (preset) {
+          this.presetsPopover.classList.add('hidden');
+          this.onLoadPreset?.(preset);
+        }
+      });
+    });
+
     this.gridBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.presetsPopover.classList.add('hidden');
       this.gridPopover.classList.toggle('hidden');
     });
 
     document.addEventListener('click', (e) => {
-      if (!this.gridPopover.classList.contains('hidden') && !this.gridPopover.contains(e.target as Node) && e.target !== this.gridBtn) {
+      if (!this.gridPopover.classList.contains('hidden') && !this.gridPopover.contains(e.target as Node) && !this.gridBtn.contains(e.target as Node)) {
+        this.gridPopover.classList.add('hidden');
+      }
+      if (!this.presetsPopover.classList.contains('hidden') && !this.presetsPopover.contains(e.target as Node) && !this.presetsBtn.contains(e.target as Node)) {
+        this.presetsPopover.classList.add('hidden');
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this.presetsPopover.classList.add('hidden');
         this.gridPopover.classList.add('hidden');
       }
     });

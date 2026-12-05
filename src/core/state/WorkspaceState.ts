@@ -7,11 +7,13 @@ import {
   TemplateAdjustMode,
   ChildLocalTransform,
   computeWedgeMirrorSpecs,
-  computeCornerMirrorSpecs
+  computeConeMirrorSpecs,
+  computeCoxeterTrihedralSpecs
 } from '../models/MirrorGroup';
 import { ReferenceObject, ReferenceObjectConfig, ReferenceShape } from '../models/ReferenceObject';
 import { HistoryManager } from '../history/HistoryManager';
 import {
+  ICommand,
   AddEntityCommand,
   RemoveEntityCommand,
   BatchCommand,
@@ -27,6 +29,7 @@ import { RadialBundleGenerator, RadialBundleOptions } from '../geometry/RadialBu
 import { SavedTemplate, SavedTemplateChild } from './CustomTemplateStore';
 
 export type WorkspaceListener<T> = (data: T) => void;
+export type ScenePresetId = 'wedge' | 'octahedral' | 'icosahedral';
 
 export class WorkspaceState {
   public readonly history: HistoryManager = new HistoryManager();
@@ -197,8 +200,8 @@ export class WorkspaceState {
     return this.createMirrorGroupTemplate('wedge', angleDeg, position ?? new THREE.Vector3(0, 1.0, 0));
   }
 
-  public createMirrorCornerGroup(angleDeg = 90, position?: THREE.Vector3): MirrorGroup {
-    return this.createMirrorGroupTemplate('corner', angleDeg, position ?? new THREE.Vector3(0, 0.0, 0));
+  public createMirrorConeGroup(angleDeg = 90, position?: THREE.Vector3): MirrorGroup {
+    return this.createMirrorGroupTemplate('cone', angleDeg, position ?? new THREE.Vector3(0, 0.0, 0));
   }
 
   private createMirrorGroupTemplate(
@@ -206,7 +209,7 @@ export class WorkspaceState {
     angleDeg: number,
     position: THREE.Vector3
   ): MirrorGroup {
-    const label = templateType === 'wedge' ? '2-Mirror Wedge' : '3-Mirror Corner';
+    const label = templateType === 'wedge' ? '2-Mirror Wedge' : '3-Mirror Cone';
     const group = new MirrorGroup({
       name: `${label} ${this.groupCounter++}`,
       templateType,
@@ -217,7 +220,7 @@ export class WorkspaceState {
     const specs =
       templateType === 'wedge'
         ? computeWedgeMirrorSpecs(group.dihedralAngleDeg, 2.0, group.wedgeCenterAngleRad)
-        : computeCornerMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
+        : computeConeMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
 
     const children: Mirror[] = [];
     for (const spec of specs) {
@@ -258,6 +261,115 @@ export class WorkspaceState {
     return group;
   }
 
+  public loadScenePreset(preset: ScenePresetId): void {
+    const existingNonGroups: WorkspaceEntity[] = [];
+    const existingGroups: WorkspaceEntity[] = [];
+    for (const entity of this.entities.values()) {
+      if (entity instanceof MirrorGroup) {
+        existingGroups.push(entity);
+      } else {
+        existingNonGroups.push(entity);
+      }
+    }
+    const orderedRemoval = [...existingNonGroups, ...existingGroups];
+    const commands: ICommand[] = orderedRemoval.map((e) => new RemoveEntityCommand(this, e, `Remove ${e.name}`));
+
+    for (const e of orderedRemoval) {
+      if (e instanceof MirrorGroup) {
+        this.lastGroupSignatures.delete(e.id);
+      }
+      this.deleteEntityInternal(e.id);
+    }
+
+    let group: MirrorGroup;
+    let specs: ReturnType<typeof computeWedgeMirrorSpecs>;
+    let refPosition: THREE.Vector3;
+    let refScale: THREE.Vector3;
+    let presetLabel: string;
+
+    if (preset === 'wedge') {
+      presetLabel = '2-Mirror Wedge (60 deg)';
+      group = new MirrorGroup({
+        name: presetLabel,
+        templateType: 'wedge',
+        dihedralAngleDeg: 60,
+        adjustMode: 'symmetric',
+        position: new THREE.Vector3(0, 1.0, 0)
+      });
+      specs = computeWedgeMirrorSpecs(60, 2.0, group.wedgeCenterAngleRad);
+      refPosition = new THREE.Vector3(0, 0.75, 1.15);
+      refScale = new THREE.Vector3(0.45, 0.45, 0.45);
+    } else if (preset === 'octahedral') {
+      presetLabel = '(2,3,4) Octahedral Cone';
+      const trihedral = computeCoxeterTrihedralSpecs([90, 60, 45]);
+      group = new MirrorGroup({
+        name: presetLabel,
+        templateType: 'custom',
+        position: new THREE.Vector3(0, 0, 0)
+      });
+      specs = trihedral.specs;
+      refPosition = trihedral.inwardAxis.clone().multiplyScalar(1.05);
+      refScale = new THREE.Vector3(0.32, 0.32, 0.32);
+    } else {
+      presetLabel = '(2,3,5) Icosahedral Cone';
+      const trihedral = computeCoxeterTrihedralSpecs([90, 60, 36]);
+      group = new MirrorGroup({
+        name: presetLabel,
+        templateType: 'custom',
+        position: new THREE.Vector3(0, 0, 0)
+      });
+      specs = trihedral.specs;
+      refPosition = trihedral.inwardAxis.clone().multiplyScalar(1.05);
+      refScale = new THREE.Vector3(0.28, 0.28, 0.28);
+    }
+
+    const children: Mirror[] = [];
+    for (const spec of specs) {
+      const child = new Mirror({
+        name: spec.name,
+        parentId: group.id,
+        localVertices: spec.localVertices,
+        position: spec.position.clone(),
+        rotation: spec.rotation.clone(),
+        scale: spec.scale.clone(),
+        zeroThickness: true
+      });
+      group.childIds.push(child.id);
+      group.childLocalTransforms.set(child.id, {
+        position: spec.position.clone(),
+        rotation: spec.rotation.clone(),
+        scale: spec.scale.clone()
+      });
+      children.push(child);
+    }
+
+    const refObj = new ReferenceObject({
+      name: `Cube ${this.refCounter++}`,
+      shape: 'cube',
+      position: refPosition,
+      rotation: new THREE.Euler(0.2, 0.4, 0),
+      scale: refScale
+    });
+
+    this.registerEntity(group);
+    for (const child of children) {
+      this.registerEntity(child);
+    }
+    this.syncGroupChildren(group, false);
+    this.registerEntity(refObj);
+
+    if (!this.history.isBusy()) {
+      commands.push(
+        new AddEntityCommand(this, group, `Create ${group.name}`),
+        ...children.map((c) => new AddEntityCommand(this, c, `Create ${c.name}`)),
+        new AddEntityCommand(this, refObj, `Create ${refObj.name}`)
+      );
+      this.history.push(new BatchCommand(commands, `Load Preset: ${presetLabel}`));
+    }
+
+    this.selectEntity(group.id);
+  }
+
   private getGroupSignature(group: MirrorGroup): string {
     return `${group.dihedralAngleDeg.toFixed(4)}|${group.adjustMode}|${group.wedgeCenterAngleRad.toFixed(5)}`;
   }
@@ -278,7 +390,7 @@ export class WorkspaceState {
   public setGroupAdjustMode(group: MirrorGroup, mode: TemplateAdjustMode): void {
     if (group.adjustMode === mode) return;
     group.adjustMode = mode;
-    if (group.templateType === 'corner') {
+    if (group.templateType === 'cone') {
       this.syncGroupChildren(group, true);
     } else {
       this.lastGroupSignatures.set(group.id, this.getGroupSignature(group));
@@ -296,7 +408,7 @@ export class WorkspaceState {
         const specs =
           group.templateType === 'wedge'
             ? computeWedgeMirrorSpecs(group.dihedralAngleDeg, 2.0, group.wedgeCenterAngleRad)
-            : computeCornerMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
+            : computeConeMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
 
         for (let i = 0; i < group.childIds.length && i < specs.length; i++) {
           const childId = group.childIds[i];
@@ -339,7 +451,7 @@ export class WorkspaceState {
     }
   }
 
-  public groupSelectedEntities(mode: 'custom' | 'wedge' | 'corner' = 'custom'): MirrorGroup | null {
+  public groupSelectedEntities(mode: 'custom' | 'wedge' | 'cone' = 'custom'): MirrorGroup | null {
     const targets = this.getEffectiveTransformTargets().filter((e) => !(e instanceof MirrorGroup) && !e.parentId);
     if (targets.length < 2) return null;
 
@@ -396,7 +508,7 @@ export class WorkspaceState {
       return group;
     }
 
-    if (mode === 'corner' && targets.length === 3 && targets.every((t): t is Mirror => t instanceof Mirror)) {
+    if (mode === 'cone' && targets.length === 3 && targets.every((t): t is Mirror => t instanceof Mirror)) {
       const [m1, m2, m3] = targets;
       const n1 = m1.getWorldNormal();
       const n2 = m2.getWorldNormal();
@@ -408,12 +520,12 @@ export class WorkspaceState {
       const centroid = m1.position.clone().add(m2.position).add(m3.position).divideScalar(3);
 
       const group = new MirrorGroup({
-        name: `3-Mirror Corner ${this.groupCounter++}`,
-        templateType: 'corner',
+        name: `3-Mirror Cone ${this.groupCounter++}`,
+        templateType: 'cone',
         dihedralAngleDeg: avgDeg,
         position: centroid
       });
-      const specs = computeCornerMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
+      const specs = computeConeMirrorSpecs(group.dihedralAngleDeg, group.adjustMode);
       const children = specs.map((spec) => {
         const c = new Mirror({
           name: spec.name,
@@ -770,7 +882,7 @@ export class WorkspaceState {
 
   public spawnCustomTemplate(template: SavedTemplate): MirrorGroup {
     const defaultPos =
-      template.templateType === 'corner'
+      template.templateType === 'cone'
         ? new THREE.Vector3(0, 0, 0)
         : new THREE.Vector3(0, 1.0, 0);
 

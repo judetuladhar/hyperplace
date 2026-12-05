@@ -39,7 +39,13 @@ export class CustomTemplateStore {
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed as SavedTemplate[];
+      return (parsed as SavedTemplate[]).map((tpl) => {
+        const legacyType = tpl.templateType as string;
+        if (legacyType === 'corner') {
+          return { ...tpl, templateType: 'cone' };
+        }
+        return tpl;
+      });
     } catch {
       return [];
     }

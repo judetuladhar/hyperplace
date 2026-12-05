@@ -32,6 +32,7 @@ class SceneApp {
   private readonly workspaceState: WorkspaceState;
   private readonly views: Map<string, IEntityView> = new Map();
   private readonly interactionManager: InteractionManager;
+  private uiManager?: UIManager;
   private readonly cameraNavigator: CameraNavigator;
   private readonly chamberManager: ChamberManager;
   private mirrorDisplayMode: MirrorDisplayMode = 'optical';
@@ -104,7 +105,8 @@ class SceneApp {
       getAllViews: () => Array.from(this.views.values()),
       onTogglePresentationMode: () => this.togglePresentationMode(),
       isPresentationModeActive: () => this.isPresentationMode,
-      onPresentationUnassignedKey: () => this.showPresentationExitToast()
+      onPresentationUnassignedKey: () => this.showPresentationExitToast(),
+      onToggleManual: () => this.uiManager?.controlsManualModal.toggle()
     });
 
     this.chamberManager = new ChamberManager(this.scene, this.workspaceState, (stencilMap) => {
@@ -118,7 +120,7 @@ class SceneApp {
     this.chamberManager.setMode(this.mirrorDisplayMode);
 
     const appContainer = document.getElementById('app') ?? document.body;
-    new UIManager(appContainer, this.workspaceState, this.interactionManager, {
+    this.uiManager = new UIManager(appContainer, this.workspaceState, this.interactionManager, {
       onEnvironmentChange: (theme) => this.applyTheme(theme),
       onMirrorModeChange: (mode) => this.handleMirrorModeChange(mode),
       onDepthChange: (depth) => this.chamberManager.setMaxDepth(depth),
@@ -128,7 +130,8 @@ class SceneApp {
         this.gridSettings = { ...settings };
         this.rebuildGrids();
       },
-      initialGridSettings: this.gridSettings
+      initialGridSettings: this.gridSettings,
+      onLoadPreset: (preset) => this.workspaceState.loadScenePreset(preset)
     });
 
     window.addEventListener('resize', this.handleResize);

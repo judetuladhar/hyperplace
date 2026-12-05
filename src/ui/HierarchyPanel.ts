@@ -52,19 +52,19 @@ export class HierarchyPanel {
         <div class="spawn-section">
           <span class="section-label">Create</span>
           <div class="spawn-grid">
-            <button id="btn-spawn-mirror" class="spawn-btn" title="Spawn square mirror at origin">
+            <button id="btn-spawn-mirror" class="spawn-btn" data-tooltip-id="spawn-mirror">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
               </svg>
               <span>+ Mirror</span>
             </button>
-            <button id="btn-spawn-cube" class="spawn-btn" title="Spawn reference cube in front of mirror">
+            <button id="btn-spawn-cube" class="spawn-btn" data-tooltip-id="spawn-cube">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
               </svg>
               <span>+ Cube</span>
             </button>
-            <button id="btn-spawn-sphere" class="spawn-btn" title="Spawn reference sphere in front of mirror">
+            <button id="btn-spawn-sphere" class="spawn-btn" data-tooltip-id="spawn-sphere">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="10"></circle>
               </svg>
@@ -73,20 +73,20 @@ export class HierarchyPanel {
           </div>
           <span class="section-label template-section-label">Templates</span>
           <div class="spawn-template-grid">
-            <button id="btn-spawn-wedge" class="spawn-btn spawn-template-btn" title="Spawn 2-Mirror Dihedral Wedge group (2D kaleidoscope)">
+            <button id="btn-spawn-wedge" class="spawn-btn spawn-template-btn" data-tooltip-id="spawn-wedge">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="4 19 12 5 20 19"></polyline>
               </svg>
               <span>+ 2-Mirror Wedge</span>
             </button>
-            <button id="btn-spawn-corner" class="spawn-btn spawn-template-btn" title="Spawn 3-Mirror Equal-Angle Corner group (3D chamber)">
+            <button id="btn-spawn-cone" class="spawn-btn spawn-template-btn" data-tooltip-id="spawn-cone">
               <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
                 <polyline points="12 12 20 7.5"></polyline>
                 <polyline points="12 12 12 21"></polyline>
                 <polyline points="12 12 4 7.5"></polyline>
               </svg>
-              <span>+ 3-Mirror Corner</span>
+              <span>+ 3-Mirror Cone</span>
             </button>
           </div>
           <div id="custom-templates-section" class="custom-templates-section hidden"></div>
@@ -103,11 +103,15 @@ export class HierarchyPanel {
     this.badgeElement = this.container.querySelector('#hierarchy-count') as HTMLElement;
   }
 
+  public setCollapsed(collapsed: boolean): void {
+    this.isCollapsed = collapsed;
+    this.container.classList.toggle('collapsed', this.isCollapsed);
+  }
+
   private bindEvents(): void {
     const toggleBtn = this.container.querySelector('#btn-toggle-hierarchy') as HTMLButtonElement;
     toggleBtn.addEventListener('click', () => {
-      this.isCollapsed = !this.isCollapsed;
-      this.container.classList.toggle('collapsed', this.isCollapsed);
+      this.setCollapsed(!this.isCollapsed);
     });
 
     const spawnMirrorBtn = this.container.querySelector('#btn-spawn-mirror') as HTMLButtonElement;
@@ -149,9 +153,9 @@ export class HierarchyPanel {
       this.updateList();
     });
 
-    const spawnCornerBtn = this.container.querySelector('#btn-spawn-corner') as HTMLButtonElement;
-    spawnCornerBtn.addEventListener('click', () => {
-      const group = this.workspaceState.createMirrorCornerGroup(90);
+    const spawnConeBtn = this.container.querySelector('#btn-spawn-cone') as HTMLButtonElement;
+    spawnConeBtn.addEventListener('click', () => {
+      const group = this.workspaceState.createMirrorConeGroup(90);
       this.expandedGroupIds.add(group.id);
       this.updateList();
     });

@@ -35,6 +35,7 @@ export interface InteractionManagerOptions {
   onTogglePresentationMode?: () => void;
   isPresentationModeActive?: () => boolean;
   onPresentationUnassignedKey?: () => void;
+  onToggleManual?: () => void;
 }
 
 interface ScaleAnchorState {
@@ -57,6 +58,7 @@ export class InteractionManager {
   private readonly onTogglePresentationMode?: () => void;
   private readonly isPresentationModeActive?: () => boolean;
   private readonly onPresentationUnassignedKey?: () => void;
+  private readonly onToggleManual?: () => void;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
@@ -116,6 +118,7 @@ export class InteractionManager {
     this.onTogglePresentationMode = options.onTogglePresentationMode;
     this.isPresentationModeActive = options.isPresentationModeActive;
     this.onPresentationUnassignedKey = options.onPresentationUnassignedKey;
+    this.onToggleManual = options.onToggleManual;
 
     this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
     this.transformControls.size = 0.85;
@@ -943,6 +946,11 @@ export class InteractionManager {
 
     if (!isCtrlOrCmd && !event.altKey && key === 'z') {
       this.onTogglePresentationMode?.();
+      return;
+    }
+
+    if (!isCtrlOrCmd && !event.altKey && key === 'm') {
+      this.onToggleManual?.();
       return;
     }
 
