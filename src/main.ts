@@ -11,7 +11,7 @@ import { InteractionManager, IEntityView } from './rendering/InteractionManager'
 import { CameraNavigator } from './rendering/CameraNavigator';
 import { ChamberManager } from './rendering/ChamberManager';
 import { UIManager } from './ui/UIManager';
-import { EnvironmentTheme } from './ui/TopToolbar';
+import { EnvironmentTheme, GridSettings } from './ui/TopToolbar';
 
 class SceneApp {
   private readonly scene: THREE.Scene;
@@ -24,7 +24,9 @@ class SceneApp {
   private ambientLight!: THREE.AmbientLight;
   private hemisphereLight!: THREE.HemisphereLight;
   private directionalLight!: THREE.DirectionalLight;
-  private gridHelper!: THREE.GridHelper;
+  private gridXZ: THREE.GridHelper | null = null;
+  private gridXY: THREE.GridHelper | null = null;
+  private gridYZ: THREE.GridHelper | null = null;
   private shadowPlaneMat!: THREE.ShadowMaterial;
 
   private readonly workspaceState: WorkspaceState;
@@ -33,6 +35,12 @@ class SceneApp {
   private readonly cameraNavigator: CameraNavigator;
   private readonly chamberManager: ChamberManager;
   private mirrorDisplayMode: MirrorDisplayMode = 'optical';
+  private currentTheme: EnvironmentTheme = 'slate';
+  private gridSettings: GridSettings = { size: 32, showXZ: true, showXY: false, showYZ: false };
+  private isPresentationMode = false;
+  private presentationExitBtn: HTMLButtonElement | null = null;
+  private presentationToastEl: HTMLElement | null = null;
+  private presentationToastTimer: number | null = null;
 
   constructor() {
     const canvasElement = document.querySelector<HTMLCanvasElement>('canvas.webgl');
@@ -93,10 +101,20 @@ class SceneApp {
       orbitControls: this.controls,
       workspaceState: this.workspaceState,
       getViewByEntityId: (id) => this.views.get(id),
-      getAllViews: () => Array.from(this.views.values())
+      getAllViews: () => Array.from(this.views.values()),
+      onTogglePresentationMode: () => this.togglePresentationMode(),
+      isPresentationModeActive: () => this.isPresentationMode,
+      onPresentationUnassignedKey: () => this.showPresentationExitToast()
     });
 
-    this.chamberManager = new ChamberManager(this.scene, this.workspaceState);
+    this.chamberManager = new ChamberManager(this.scene, this.workspaceState, (stencilMap) => {
+      for (const [mirrorId, ref] of stencilMap.entries()) {
+        const view = this.views.get(mirrorId);
+        if (view instanceof MirrorView) {
+          view.setStencilRef(ref);
+        }
+      }
+    });
     this.chamberManager.setMode(this.mirrorDisplayMode);
 
     const appContainer = document.getElementById('app') ?? document.body;
@@ -104,7 +122,13 @@ class SceneApp {
       onEnvironmentChange: (theme) => this.applyTheme(theme),
       onMirrorModeChange: (mode) => this.handleMirrorModeChange(mode),
       onDepthChange: (depth) => this.chamberManager.setMaxDepth(depth),
-      initialDepth: this.chamberManager.getMaxDepth()
+      initialDepth: this.chamberManager.getMaxDepth(),
+      onTogglePresentationMode: () => this.togglePresentationMode(),
+      onGridSettingsChange: (settings) => {
+        this.gridSettings = { ...settings };
+        this.rebuildGrids();
+      },
+      initialGridSettings: this.gridSettings
     });
 
     window.addEventListener('resize', this.handleResize);
@@ -150,21 +174,142 @@ class SceneApp {
     this.scene.add(fillLight);
   }
 
-  private setupEnvironment(): void {
-    this.gridHelper = new THREE.GridHelper(24, 24, 0x475569, 0x1e293b);
-    this.gridHelper.position.y = 0;
-    this.scene.add(this.gridHelper);
+  private configureGridHelper(grid: THREE.GridHelper): void {
+    const mat = grid.material as THREE.Material | THREE.Material[];
+    if (Array.isArray(mat)) {
+      mat.forEach((m) => {
+        m.depthWrite = false;
+      });
+    } else {
+      mat.depthWrite = false;
+    }
+    grid.renderOrder = -1;
+  }
 
-    const shadowPlaneGeo = new THREE.PlaneGeometry(32, 32);
-    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.28 });
+  private setupEnvironment(): void {
+    const shadowPlaneGeo = new THREE.PlaneGeometry(64, 64);
+    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.28, depthWrite: false });
     const shadowPlane = new THREE.Mesh(shadowPlaneGeo, this.shadowPlaneMat);
     shadowPlane.rotation.x = -Math.PI / 2;
     shadowPlane.position.y = -0.001;
     shadowPlane.receiveShadow = true;
+    shadowPlane.renderOrder = -2;
     this.scene.add(shadowPlane);
+
+    this.applyTheme('slate');
+  }
+
+  private getGridColors(): { major: number; minor: number } {
+    if (this.currentTheme === 'bright') {
+      return { major: 0x64748b, minor: 0xcbd5e1 };
+    }
+    if (this.currentTheme === 'slate') {
+      return { major: 0x64748b, minor: 0x334155 };
+    }
+    return { major: 0x475569, minor: 0x1e293b };
+  }
+
+  private rebuildGrids(): void {
+    const disposeGrid = (grid: THREE.GridHelper | null) => {
+      if (!grid) return;
+      this.scene.remove(grid);
+      grid.dispose();
+    };
+    disposeGrid(this.gridXZ);
+    disposeGrid(this.gridXY);
+    disposeGrid(this.gridYZ);
+    this.gridXZ = null;
+    this.gridXY = null;
+    this.gridYZ = null;
+
+    const { major, minor } = this.getGridColors();
+    const size = this.gridSettings.size;
+    const divisions = size;
+
+    if (this.gridSettings.showXZ) {
+      this.gridXZ = new THREE.GridHelper(size, divisions, major, minor);
+      this.configureGridHelper(this.gridXZ);
+      this.scene.add(this.gridXZ);
+    }
+
+    if (this.gridSettings.showXY) {
+      this.gridXY = new THREE.GridHelper(size, divisions, major, minor);
+      this.gridXY.rotation.x = Math.PI / 2;
+      this.configureGridHelper(this.gridXY);
+      this.scene.add(this.gridXY);
+    }
+
+    if (this.gridSettings.showYZ) {
+      this.gridYZ = new THREE.GridHelper(size, divisions, major, minor);
+      this.gridYZ.rotation.z = Math.PI / 2;
+      this.configureGridHelper(this.gridYZ);
+      this.scene.add(this.gridYZ);
+    }
+  }
+
+  private togglePresentationMode(): void {
+    this.isPresentationMode = !this.isPresentationMode;
+    document.body.classList.toggle('presentation-mode', this.isPresentationMode);
+
+    if (this.presentationExitBtn) {
+      this.presentationExitBtn.remove();
+      this.presentationExitBtn = null;
+    }
+    this.clearPresentationToast();
+
+    if (this.isPresentationMode) {
+      const exitBtn = document.createElement('button');
+      exitBtn.type = 'button';
+      exitBtn.className = 'presentation-exit-btn';
+      exitBtn.title = 'Exit Presentation Mode (Esc)';
+      exitBtn.setAttribute('aria-label', 'Exit Presentation Mode');
+      exitBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      `;
+      exitBtn.addEventListener('click', () => this.togglePresentationMode());
+      document.body.appendChild(exitBtn);
+      this.presentationExitBtn = exitBtn;
+    }
+  }
+
+  private clearPresentationToast(): void {
+    if (this.presentationToastTimer !== null) {
+      window.clearTimeout(this.presentationToastTimer);
+      this.presentationToastTimer = null;
+    }
+    if (this.presentationToastEl) {
+      this.presentationToastEl.remove();
+      this.presentationToastEl = null;
+    }
+  }
+
+  private showPresentationExitToast(): void {
+    if (!this.isPresentationMode) return;
+    this.clearPresentationToast();
+
+    const toast = document.createElement('div');
+    toast.className = 'presentation-toast';
+    toast.setAttribute('role', 'status');
+    toast.textContent = 'Press Esc to exit Presentation Mode';
+    document.body.appendChild(toast);
+    this.presentationToastEl = toast;
+
+    this.presentationToastTimer = window.setTimeout(() => {
+      toast.classList.add('fade-out');
+      window.setTimeout(() => {
+        if (this.presentationToastEl === toast) {
+          this.presentationToastEl.remove();
+          this.presentationToastEl = null;
+        }
+      }, 220);
+    }, 2200);
   }
 
   private applyTheme(theme: EnvironmentTheme): void {
+    this.currentTheme = theme;
     document.body.classList.remove('theme-slate', 'theme-bright');
 
     if (theme === 'bright') {
@@ -172,28 +317,18 @@ class SceneApp {
       this.scene.background = new THREE.Color(0xe2e8f0);
       this.hemisphereLight.groundColor.setHex(0x94a3b8);
       this.shadowPlaneMat.opacity = 0.18;
-      this.scene.remove(this.gridHelper);
-      this.gridHelper.dispose();
-      this.gridHelper = new THREE.GridHelper(24, 24, 0x64748b, 0xcbd5e1);
-      this.scene.add(this.gridHelper);
     } else if (theme === 'slate') {
       document.body.classList.add('theme-slate');
       this.scene.background = new THREE.Color(0x18202f);
       this.hemisphereLight.groundColor.setHex(0x0f172a);
       this.shadowPlaneMat.opacity = 0.28;
-      this.scene.remove(this.gridHelper);
-      this.gridHelper.dispose();
-      this.gridHelper = new THREE.GridHelper(24, 24, 0x64748b, 0x334155);
-      this.scene.add(this.gridHelper);
     } else {
       this.scene.background = new THREE.Color(0x090b10);
       this.hemisphereLight.groundColor.setHex(0x1e293b);
       this.shadowPlaneMat.opacity = 0.28;
-      this.scene.remove(this.gridHelper);
-      this.gridHelper.dispose();
-      this.gridHelper = new THREE.GridHelper(24, 24, 0x475569, 0x1e293b);
-      this.scene.add(this.gridHelper);
     }
+
+    this.rebuildGrids();
   }
 
   private bindWorkspaceToViews(): void {
@@ -226,6 +361,13 @@ class SceneApp {
     });
 
     this.workspaceState.onEntityUpdated((entity) => {
+      if (
+        this.interactionManager.isDraggingGizmo() &&
+        (this.workspaceState.getSelectedEntityIds().includes(entity.id) ||
+          this.workspaceState.getEffectiveTransformTargets().some((t) => t.id === entity.id))
+      ) {
+        return;
+      }
       const view = this.views.get(entity.id);
       if (view) {
         if (view instanceof MirrorView || view instanceof ReferenceView || view instanceof MirrorGroupView) {

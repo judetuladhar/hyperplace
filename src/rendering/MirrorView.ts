@@ -82,6 +82,7 @@ export class MirrorView {
     this.backingMesh.castShadow = true;
     this.backingMesh.receiveShadow = true;
     this.backingMesh.renderOrder = 0;
+    this.backingMesh.userData = { entityId: mirror.id, isMirror: true };
     this.group.add(this.backingMesh);
 
     // Surface normal indicator
@@ -166,6 +167,12 @@ export class MirrorView {
       this.material.depthWrite = true;
       this.mesh.renderOrder = 0;
     }
+    this.material.needsUpdate = true;
+  }
+
+  public setStencilRef(ref: number): void {
+    if (this.material.stencilRef === ref) return;
+    this.material.stencilRef = ref;
     this.material.needsUpdate = true;
   }
 
@@ -259,6 +266,10 @@ export class MirrorView {
 
   public getSelectedVertexIndex(): number | null {
     return this.selectedVertexIndex;
+  }
+
+  public getHitMeshes(): THREE.Mesh[] {
+    return [this.mesh, this.backingMesh];
   }
 
   public syncFromModel(): void {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MirrorGroup } from '../core/models/MirrorGroup';
+import { MirrorGroup, MirrorGroupTemplateType } from '../core/models/MirrorGroup';
 
 export class MirrorGroupView {
   public readonly group: THREE.Group;
@@ -29,7 +29,7 @@ export class MirrorGroupView {
     this.syncFromModel();
   }
 
-  private buildMarkerGeometry(templateType: 'wedge' | 'corner'): THREE.BufferGeometry {
+  private buildMarkerGeometry(templateType: MirrorGroupTemplateType): THREE.BufferGeometry {
     const pts: THREE.Vector3[] = [];
 
     if (templateType === 'wedge') {

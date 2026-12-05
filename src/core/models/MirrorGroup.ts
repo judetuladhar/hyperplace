@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import { WorkspaceEntity, RotationAxisMode, ActiveRotationAxis, rotateEntityAroundAxis } from './Entity';
 
-export type MirrorGroupTemplateType = 'wedge' | 'corner';
+export type MirrorGroupTemplateType = 'wedge' | 'corner' | 'custom';
+export type TemplateAdjustMode = 'symmetric' | 'anchored';
 
 export const WEDGE_MIN_ANGLE = 15;
 export const WEDGE_MAX_ANGLE = 175;
-export const CORNER_MIN_ANGLE = 65;
+export const CORNER_MIN_ANGLE = 62;
 export const CORNER_MAX_ANGLE = 170;
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 export interface ChildLocalTransform {
   position: THREE.Vector3;
@@ -24,6 +27,8 @@ export interface MirrorGroupConfig {
   name?: string;
   templateType: MirrorGroupTemplateType;
   dihedralAngleDeg?: number;
+  adjustMode?: TemplateAdjustMode;
+  wedgeCenterAngleRad?: number;
   position?: THREE.Vector3;
   rotation?: THREE.Euler;
   scale?: THREE.Vector3;
@@ -36,9 +41,14 @@ export interface MirrorGroupConfig {
 
 /**
  * Computes local transforms for two mirror planes meeting along the group Y-axis
- * with inward-facing reflective normals enclosing `angleDeg`.
+ * with inward-facing reflective normals enclosing `angleDeg`, rotated around Y
+ * by `centerAngleRad`.
  */
-export function computeWedgeMirrorSpecs(angleDeg: number, width = 2.0): ChildLocalSpec[] {
+export function computeWedgeMirrorSpecs(
+  angleDeg: number,
+  width = 2.0,
+  centerAngleRad = 0
+): ChildLocalSpec[] {
   const clamped = Math.max(WEDGE_MIN_ANGLE, Math.min(WEDGE_MAX_ANGLE, angleDeg));
   const alpha = ((clamped * Math.PI) / 180) * 0.5;
   const halfW = width * 0.5;
@@ -53,20 +63,20 @@ export function computeWedgeMirrorSpecs(angleDeg: number, width = 2.0): ChildLoc
     new THREE.Vector3(-halfW, 1, 0)
   ];
 
-  // Left wing: extends along (-sin(alpha), 0, cos(alpha)), normal (+cos(alpha), 0, sin(alpha))
+  const leftPos = new THREE.Vector3(-halfW * sinA, 0, halfW * cosA).applyAxisAngle(Y_AXIS, centerAngleRad);
   const leftSpec: ChildLocalSpec = {
     name: 'Mirror A',
-    position: new THREE.Vector3(-halfW * sinA, 0, halfW * cosA),
-    rotation: new THREE.Euler(0, Math.PI * 0.5 - alpha, 0),
+    position: leftPos,
+    rotation: new THREE.Euler(0, Math.PI * 0.5 - alpha + centerAngleRad, 0),
     scale: new THREE.Vector3(1, 1, 1),
     localVertices: squareVerts()
   };
 
-  // Right wing: extends along (+sin(alpha), 0, cos(alpha)), normal (-cos(alpha), 0, sin(alpha))
+  const rightPos = new THREE.Vector3(halfW * sinA, 0, halfW * cosA).applyAxisAngle(Y_AXIS, centerAngleRad);
   const rightSpec: ChildLocalSpec = {
     name: 'Mirror B',
-    position: new THREE.Vector3(halfW * sinA, 0, halfW * cosA),
-    rotation: new THREE.Euler(0, alpha - Math.PI * 0.5, 0),
+    position: rightPos,
+    rotation: new THREE.Euler(0, alpha - Math.PI * 0.5 + centerAngleRad, 0),
     scale: new THREE.Vector3(1, 1, 1),
     localVertices: squareVerts()
   };
@@ -75,11 +85,15 @@ export function computeWedgeMirrorSpecs(angleDeg: number, width = 2.0): ChildLoc
 }
 
 /**
- * Computes local transforms and rhombus vertices for three mirror planes intersecting
- * at the group origin (apex) with equal pairwise dihedral angles `angleDeg` and
- * inward-facing reflective normals.
+ * Computes local transforms and 3-vertex congruent isosceles triangular faces
+ * for three mirror planes meeting at the apex (0,0,0) with equal pairwise dihedral
+ * angle `angleDeg` (60 < angleDeg < 180) and an open equilateral-triangle front aperture.
  */
-export function computeCornerMirrorSpecs(angleDeg: number, edgeLength = 2.0): ChildLocalSpec[] {
+export function computeCornerMirrorSpecs(
+  angleDeg: number,
+  adjustMode: TemplateAdjustMode = 'symmetric',
+  edgeLength = 2.0
+): ChildLocalSpec[] {
   const clamped = Math.max(CORNER_MIN_ANGLE, Math.min(CORNER_MAX_ANGLE, angleDeg));
   const theta = (clamped * Math.PI) / 180;
 
@@ -103,21 +117,40 @@ export function computeCornerMirrorSpecs(angleDeg: number, edgeLength = 2.0): Ch
   }
 
   const makeRay = (na: THREE.Vector3, nb: THREE.Vector3, oppositeN: THREE.Vector3): THREE.Vector3 => {
-    const ray = na.clone().cross(nb).normalize();
+    const ray = na.clone().cross(nb);
+    if (ray.lengthSq() < 1e-10) {
+      return new THREE.Vector3(1, 0, 0);
+    }
+    ray.normalize();
     if (ray.dot(oppositeN) < 0) {
       ray.negate();
     }
     return ray;
   };
 
-  const r12 = makeRay(normals[1], normals[2], normals[0]);
-  const r20 = makeRay(normals[2], normals[0], normals[1]);
-  const r01 = makeRay(normals[0], normals[1], normals[2]);
+  if (adjustMode === 'anchored') {
+    // Rotate the triad so Face 1 sits flat on y = 0 with normal (0, 1, 0)
+    // and the Face 1-2 intersection edge aligns with +X (1, 0, 0).
+    const n0 = normals[0];
+    const r01Init = makeRay(normals[0], normals[1], normals[2]);
+    const bSrcX = r01Init.clone().normalize();
+    const bSrcY = n0.clone().normalize();
+    const bSrcZ = bSrcX.clone().cross(bSrcY).normalize();
+    const srcMat = new THREE.Matrix4().makeBasis(bSrcX, bSrcY, bSrcZ);
+    const invSrcMat = srcMat.clone().invert();
+    for (const n of normals) {
+      n.applyMatrix4(invSrcMat).normalize();
+    }
+  }
+
+  const r12 = makeRay(normals[0], normals[1], normals[2]);
+  const r23 = makeRay(normals[1], normals[2], normals[0]);
+  const r31 = makeRay(normals[2], normals[0], normals[1]);
 
   const rayPairs: Array<[THREE.Vector3, THREE.Vector3]> = [
-    [r20, r01],
-    [r01, r12],
-    [r12, r20]
+    [r31, r12],
+    [r12, r23],
+    [r23, r31]
   ];
 
   const specs: ChildLocalSpec[] = [];
@@ -135,10 +168,9 @@ export function computeCornerMirrorSpecs(angleDeg: number, edgeLength = 2.0): Ch
 
     const v0 = new THREE.Vector3(0, 0, 0);
     const v1 = u.clone().multiplyScalar(edgeLength);
-    const v2 = u.clone().add(v).multiplyScalar(edgeLength);
-    const v3 = v.clone().multiplyScalar(edgeLength);
+    const v2 = v.clone().multiplyScalar(edgeLength);
 
-    const center = u.clone().add(v).multiplyScalar(edgeLength * 0.5);
+    const center = u.clone().add(v).multiplyScalar(edgeLength / 3);
 
     const bz = ni.clone().normalize();
     const bx = u.clone().normalize();
@@ -155,8 +187,7 @@ export function computeCornerMirrorSpecs(angleDeg: number, edgeLength = 2.0): Ch
     const localVertices = [
       projectLocal(v0),
       projectLocal(v1),
-      projectLocal(v2),
-      projectLocal(v3)
+      projectLocal(v2)
     ];
 
     specs.push({
@@ -177,6 +208,8 @@ export class MirrorGroup implements WorkspaceEntity {
   public name: string;
   public readonly templateType: MirrorGroupTemplateType;
   public dihedralAngleDeg: number;
+  public adjustMode: TemplateAdjustMode;
+  public wedgeCenterAngleRad: number;
 
   public readonly position: THREE.Vector3;
   public readonly rotation: THREE.Euler;
@@ -200,10 +233,16 @@ export class MirrorGroup implements WorkspaceEntity {
     this.templateType = config.templateType;
     this.name =
       config.name ??
-      (config.templateType === 'wedge' ? '2-Mirror Wedge' : '3-Mirror Corner');
+      (config.templateType === 'wedge'
+        ? '2-Mirror Wedge'
+        : config.templateType === 'corner'
+          ? '3-Mirror Corner'
+          : 'Custom Group');
 
     const defaultAngle = config.templateType === 'wedge' ? 60 : 90;
     this.dihedralAngleDeg = this.clampAngle(config.dihedralAngleDeg ?? defaultAngle);
+    this.adjustMode = config.adjustMode ?? 'symmetric';
+    this.wedgeCenterAngleRad = config.wedgeCenterAngleRad ?? 0;
 
     this.position = config.position ? config.position.clone() : new THREE.Vector3(0, 1, 0);
     this.rotation = config.rotation ? config.rotation.clone() : new THREE.Euler(0, 0, 0);
@@ -234,7 +273,10 @@ export class MirrorGroup implements WorkspaceEntity {
     if (this.templateType === 'wedge') {
       return Math.max(WEDGE_MIN_ANGLE, Math.min(WEDGE_MAX_ANGLE, angleDeg));
     }
-    return Math.max(CORNER_MIN_ANGLE, Math.min(CORNER_MAX_ANGLE, angleDeg));
+    if (this.templateType === 'corner') {
+      return Math.max(CORNER_MIN_ANGLE, Math.min(CORNER_MAX_ANGLE, angleDeg));
+    }
+    return angleDeg;
   }
 
   public setDihedralAngle(angleDeg: number): void {

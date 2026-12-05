@@ -12,10 +12,15 @@
     <div id="app">
       <canvas class="webgl"></canvas>
       <aside class="hud-panel" aria-label="Navigation controls">
+        <button id="btn-toggle-hud" class="hud-collapse-btn" type="button" aria-expanded="true" title="Collapse / expand controls bar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
         <ul class="hud-hint-list">
-          <li class="hud-hint-item">
+          <li class="hud-hint-item" title="Move: WASD, Elevate: E or Space, Descend: Q, Boost: Shift">
             <span>Fly (3D)</span>
-            <span class="hud-hint-key">WASD</span>
+            <span class="hud-hint-key">WASD + E/Q</span>
           </li>
           <li class="hud-hint-item">
             <span>Orbit</span>
@@ -34,6 +39,7 @@
             <span class="hud-hint-key">Esc</span>
           </li>
         </ul>
+        <button id="btn-open-manual-hud" class="hud-manual-btn" type="button" title="Open Controls Manual">Manual</button>
       </aside>
     </div>
     <script type="module" src="/src/main.ts"></script>

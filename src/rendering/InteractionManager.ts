@@ -4,14 +4,16 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { WorkspaceState } from '../core/state/WorkspaceState';
 import { WorkspaceEntity, RotationAxisMode } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
+import { MirrorGroup } from '../core/models/MirrorGroup';
 import { ReferenceObject } from '../core/models/ReferenceObject';
-import { TransformCommand, captureTransformSnapshot, TransformSnapshot } from '../core/history/Command';
+import { TransformCommand, BatchCommand, captureTransformSnapshot, TransformSnapshot } from '../core/history/Command';
 
 export type TransformMode = 'translate' | 'rotate' | 'scale';
 
 export interface IEntityView {
   group: THREE.Group;
   mesh?: THREE.Mesh;
+  getHitMeshes?: () => THREE.Mesh[];
   setSelected(selected: boolean): void;
   syncToModel(): void;
   syncFromModel(): void;
@@ -30,6 +32,9 @@ export interface InteractionManagerOptions {
   workspaceState: WorkspaceState;
   getViewByEntityId: (id: string) => IEntityView | undefined;
   getAllViews: () => IEntityView[];
+  onTogglePresentationMode?: () => void;
+  isPresentationModeActive?: () => boolean;
+  onPresentationUnassignedKey?: () => void;
 }
 
 interface ScaleAnchorState {
@@ -49,15 +54,31 @@ export class InteractionManager {
   private readonly workspaceState: WorkspaceState;
   private readonly getViewByEntityId: (id: string) => IEntityView | undefined;
   private readonly getAllViews: () => IEntityView[];
+  private readonly onTogglePresentationMode?: () => void;
+  private readonly isPresentationModeActive?: () => boolean;
+  private readonly onPresentationUnassignedKey?: () => void;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private readonly transformControls: TransformControls;
   private readonly axisProxy: THREE.Object3D;
+  private readonly multiSelectProxy: THREE.Object3D;
   private readonly fixedAnchorPoint = new THREE.Vector3();
   private readonly dragStartEntityPosition = new THREE.Vector3();
   private readonly dragStartEntityRotation = new THREE.Euler();
+  private readonly dragStartEntityQuaternion = new THREE.Quaternion();
   private readonly dragStartProxyQuaternion = new THREE.Quaternion();
+
+  private readonly multiStartProxyPos = new THREE.Vector3();
+  private readonly multiStartProxyQuat = new THREE.Quaternion();
+  private readonly multiStartProxyScale = new THREE.Vector3(1, 1, 1);
+  private multiDragTargets: Array<{
+    entity: WorkspaceEntity;
+    startSnapshot: TransformSnapshot;
+    startPos: THREE.Vector3;
+    startQuat: THREE.Quaternion;
+    startScale: THREE.Vector3;
+  }> = [];
 
   private readonly axisVisualizerGroup: THREE.Group;
   private readonly axisLine: THREE.Line;
@@ -68,6 +89,7 @@ export class InteractionManager {
   private isGizmoDragging = false;
   private isVertexEditMode = false;
   private isUsingAxisProxy = false;
+  private isUsingMultiSelectProxy = false;
   private snapEnabled = false;
   private translationSnapStep = 0.5;
   private rotationSnapStep = (15 * Math.PI) / 180;
@@ -91,6 +113,9 @@ export class InteractionManager {
     this.workspaceState = options.workspaceState;
     this.getViewByEntityId = options.getViewByEntityId;
     this.getAllViews = options.getAllViews;
+    this.onTogglePresentationMode = options.onTogglePresentationMode;
+    this.isPresentationModeActive = options.isPresentationModeActive;
+    this.onPresentationUnassignedKey = options.onPresentationUnassignedKey;
 
     this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
     this.transformControls.size = 0.85;
@@ -102,6 +127,10 @@ export class InteractionManager {
     this.axisProxy = new THREE.Object3D();
     this.axisProxy.name = 'RotationAxisProxyObject';
     this.scene.add(this.axisProxy);
+
+    this.multiSelectProxy = new THREE.Object3D();
+    this.multiSelectProxy.name = 'MultiSelectProxyObject';
+    this.scene.add(this.multiSelectProxy);
 
     // 3D Axis Visualizer
     this.axisVisualizerGroup = new THREE.Group();
@@ -148,6 +177,48 @@ export class InteractionManager {
       this.isGizmoDragging = isDragging;
       this.orbitControls.enabled = !isDragging;
 
+      if (this.isUsingMultiSelectProxy) {
+        if (isDragging) {
+          this.multiStartProxyPos.copy(this.multiSelectProxy.position);
+          this.multiStartProxyQuat.copy(this.multiSelectProxy.quaternion);
+          this.multiStartProxyScale.copy(this.multiSelectProxy.scale);
+          this.multiDragTargets = this.workspaceState.getEffectiveTransformTargets().map((entity) => ({
+            entity,
+            startSnapshot: captureTransformSnapshot(entity),
+            startPos: entity.position.clone(),
+            startQuat: new THREE.Quaternion().setFromEuler(entity.rotation),
+            startScale: entity.scale.clone()
+          }));
+        } else if (this.multiDragTargets.length > 0) {
+          const commands: TransformCommand[] = [];
+          for (const item of this.multiDragTargets) {
+            const currentTransform = captureTransformSnapshot(item.entity);
+            const posChanged = !this.isVectorEqual(item.entity.position, item.startSnapshot.position);
+            const rotChanged = !this.isEulerEqual(item.entity.rotation, item.startSnapshot.rotation);
+            const scaleChanged = !this.isVectorEqual(item.entity.scale, item.startSnapshot.scale);
+            if (posChanged || rotChanged || scaleChanged) {
+              commands.push(
+                new TransformCommand(
+                  this.workspaceState,
+                  item.entity.id,
+                  item.startSnapshot,
+                  currentTransform,
+                  `Transform ${item.entity.name}`
+                )
+              );
+            }
+          }
+          if (commands.length > 0) {
+            this.workspaceState.history.push(
+              new BatchCommand(commands, `Transform ${commands.length} entities`)
+            );
+          }
+          this.multiDragTargets = [];
+          this.syncMultiSelectProxy();
+        }
+        return;
+      }
+
       const selected = this.workspaceState.getSelectedEntity();
 
       if (isDragging) {
@@ -155,6 +226,7 @@ export class InteractionManager {
           this.dragStartTransform = captureTransformSnapshot(selected);
           this.dragStartEntityPosition.copy(selected.position);
           this.dragStartEntityRotation.copy(selected.rotation);
+          this.dragStartEntityQuaternion.setFromEuler(selected.rotation);
           this.dragStartProxyQuaternion.copy(this.axisProxy.quaternion);
 
           const axisInfo = selected.getRotationAxis();
@@ -224,10 +296,29 @@ export class InteractionManager {
         }
       }
 
+      const selectedIds = this.workspaceState.getSelectedEntityIds();
+      for (const id of selectedIds) {
+        const view = this.getViewByEntityId(id);
+        if (view) {
+          view.setSelected(true);
+        }
+      }
+
+      const effectiveTargets = this.workspaceState.getEffectiveTransformTargets();
+      if (effectiveTargets.length > 1) {
+        this.isUsingMultiSelectProxy = true;
+        this.isUsingAxisProxy = false;
+        this.axisVisualizerGroup.visible = false;
+        this.syncMultiSelectProxy();
+        this.transformControls.attach(this.multiSelectProxy);
+        return;
+      }
+
+      this.isUsingMultiSelectProxy = false;
+
       if (selectedEntity) {
         const view = this.getViewByEntityId(selectedEntity.id);
         if (view) {
-          view.setSelected(true);
           if (this.isVertexEditMode && selectedEntity instanceof Mirror && view.setVertexEditMode) {
             view.setVertexEditMode(true);
             if (view.vertexHandles && view.vertexHandles.length > 0) {
@@ -245,14 +336,27 @@ export class InteractionManager {
     });
 
     this.workspaceState.onEntityUpdated((entity) => {
+      if (this.isUsingMultiSelectProxy) {
+        if (!this.isGizmoDragging) {
+          this.syncMultiSelectProxy();
+        }
+        return;
+      }
+
       const selected = this.workspaceState.getSelectedEntity();
       if (selected && selected.id === entity.id) {
         const view = this.getViewByEntityId(entity.id);
         if (view) {
-          view.syncFromModel();
+          if (!this.isGizmoDragging) {
+            view.syncFromModel();
+          }
           const axisInfo = entity.getRotationAxis();
           if (axisInfo.isCustom) {
-            this.syncAxisProxy(entity);
+            if (this.isGizmoDragging) {
+              this.updateAxisVisualizer(entity);
+            } else {
+              this.syncAxisProxy(entity);
+            }
           } else {
             this.axisVisualizerGroup.visible = false;
           }
@@ -275,7 +379,28 @@ export class InteractionManager {
     });
   }
 
+  public isDraggingGizmo(): boolean {
+    return this.isGizmoDragging;
+  }
+
+  public syncMultiSelectProxy(): void {
+    const targets = this.workspaceState.getEffectiveTransformTargets();
+    if (targets.length === 0) return;
+
+    const centroid = new THREE.Vector3();
+    for (const target of targets) {
+      centroid.add(target.position);
+    }
+    centroid.divideScalar(targets.length);
+
+    this.multiSelectProxy.position.copy(centroid);
+    this.multiSelectProxy.quaternion.identity();
+    this.multiSelectProxy.scale.set(1, 1, 1);
+  }
+
   public updateGizmoAttachment(entity: WorkspaceEntity): void {
+    if (this.isUsingMultiSelectProxy) return;
+
     const view = this.getViewByEntityId(entity.id);
     if (!view) return;
 
@@ -296,7 +421,12 @@ export class InteractionManager {
     this.axisProxy.position.copy(axisInfo.anchor);
 
     const defaultY = new THREE.Vector3(0, 1, 0);
-    const quat = new THREE.Quaternion().setFromUnitVectors(defaultY, axisInfo.direction);
+    const quat = new THREE.Quaternion();
+    if (defaultY.dot(axisInfo.direction) < -0.9999) {
+      quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+    } else {
+      quat.setFromUnitVectors(defaultY, axisInfo.direction);
+    }
     this.axisProxy.quaternion.copy(quat);
     this.fixedAnchorPoint.copy(axisInfo.anchor);
 
@@ -394,6 +524,42 @@ export class InteractionManager {
   }
 
   private handleObjectChange(): void {
+    if (this.isUsingMultiSelectProxy && this.multiDragTargets.length > 0) {
+      const deltaPos = this.multiSelectProxy.position.clone().sub(this.multiStartProxyPos);
+      const deltaQuat = this.multiSelectProxy.quaternion
+        .clone()
+        .multiply(this.multiStartProxyQuat.clone().invert());
+      const scaleRatio = new THREE.Vector3(
+        this.multiSelectProxy.scale.x / (this.multiStartProxyScale.x || 1),
+        this.multiSelectProxy.scale.y / (this.multiStartProxyScale.y || 1),
+        this.multiSelectProxy.scale.z / (this.multiStartProxyScale.z || 1)
+      );
+
+      for (const item of this.multiDragTargets) {
+        const rel = item.startPos.clone().sub(this.multiStartProxyPos);
+        rel.multiply(scaleRatio);
+        rel.applyQuaternion(deltaQuat);
+        const newPos = this.multiStartProxyPos.clone().add(deltaPos).add(rel);
+        const newQuat = deltaQuat.clone().multiply(item.startQuat);
+        const newEuler = new THREE.Euler().setFromQuaternion(newQuat, item.entity.rotation.order);
+        const newScale = new THREE.Vector3(
+          Math.max(0.01, item.startScale.x * scaleRatio.x),
+          Math.max(0.01, item.startScale.y * scaleRatio.y),
+          Math.max(0.01, item.startScale.z * scaleRatio.z)
+        );
+
+        const view = this.getViewByEntityId(item.entity.id);
+        if (view) {
+          view.group.position.copy(newPos);
+          view.group.quaternion.copy(newQuat);
+          view.group.scale.copy(newScale);
+        }
+
+        item.entity.setTransform(newPos, newEuler, newScale);
+      }
+      return;
+    }
+
     const selected = this.workspaceState.getSelectedEntity();
     if (!selected) return;
 
@@ -425,14 +591,13 @@ export class InteractionManager {
       v.applyQuaternion(deltaQuat);
       const newPos = this.fixedAnchorPoint.clone().add(v);
 
-      const startQuat = new THREE.Quaternion().setFromEuler(this.dragStartEntityRotation);
-      const newQuat = deltaQuat.clone().multiply(startQuat);
+      const newQuat = deltaQuat.clone().multiply(this.dragStartEntityQuaternion);
       const newEuler = new THREE.Euler().setFromQuaternion(newQuat, selected.rotation.order);
 
       selected.position.copy(newPos);
       selected.rotation.copy(newEuler);
       view.group.position.copy(newPos);
-      view.group.rotation.copy(newEuler);
+      view.group.quaternion.copy(newQuat);
       selected.notifyChanged();
       return;
     }
@@ -503,14 +668,20 @@ export class InteractionManager {
 
   private applyMirrorAdjacencySnapping(currentMirror: Mirror, group: THREE.Group): void {
     const currentVerts = currentMirror.getWorldVertices();
+    if (currentVerts.length < 2) return;
     const snapThreshold = 0.35;
 
-    const currentEdgeMidpoints = [
-      new THREE.Vector3().addVectors(currentVerts[0], currentVerts[3]).multiplyScalar(0.5),
-      new THREE.Vector3().addVectors(currentVerts[1], currentVerts[2]).multiplyScalar(0.5),
-      new THREE.Vector3().addVectors(currentVerts[2], currentVerts[3]).multiplyScalar(0.5),
-      new THREE.Vector3().addVectors(currentVerts[0], currentVerts[1]).multiplyScalar(0.5)
-    ];
+    const getEdgeMidpoints = (verts: THREE.Vector3[]): THREE.Vector3[] => {
+      const midpoints: THREE.Vector3[] = [];
+      for (let i = 0; i < verts.length; i++) {
+        const a = verts[i];
+        const b = verts[(i + 1) % verts.length];
+        midpoints.push(new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5));
+      }
+      return midpoints;
+    };
+
+    const currentEdgeMidpoints = getEdgeMidpoints(currentVerts);
 
     let bestDelta: THREE.Vector3 | null = null;
     let bestDist = snapThreshold;
@@ -519,12 +690,8 @@ export class InteractionManager {
       if (!(entity instanceof Mirror) || entity.id === currentMirror.id) continue;
 
       const otherVerts = entity.getWorldVertices();
-      const otherEdgeMidpoints = [
-        new THREE.Vector3().addVectors(otherVerts[0], otherVerts[3]).multiplyScalar(0.5),
-        new THREE.Vector3().addVectors(otherVerts[1], otherVerts[2]).multiplyScalar(0.5),
-        new THREE.Vector3().addVectors(otherVerts[2], otherVerts[3]).multiplyScalar(0.5),
-        new THREE.Vector3().addVectors(otherVerts[0], otherVerts[1]).multiplyScalar(0.5)
-      ];
+      if (otherVerts.length < 2) continue;
+      const otherEdgeMidpoints = getEdgeMidpoints(otherVerts);
 
       for (const myEdge of currentEdgeMidpoints) {
         for (const otherEdge of otherEdgeMidpoints) {
@@ -680,7 +847,9 @@ export class InteractionManager {
 
     const meshes: THREE.Mesh[] = [];
     for (const view of this.getAllViews()) {
-      if (view.mesh) {
+      if (view.getHitMeshes) {
+        meshes.push(...view.getHitMeshes());
+      } else if (view.mesh) {
         meshes.push(view.mesh);
       }
     }
@@ -690,12 +859,18 @@ export class InteractionManager {
       const hitMesh = intersects[0].object as THREE.Mesh;
       const entityId = hitMesh.userData?.entityId as string | undefined;
       if (entityId) {
-        this.workspaceState.selectEntity(entityId);
+        if (event.ctrlKey || event.metaKey || event.shiftKey) {
+          this.workspaceState.toggleEntitySelection(entityId);
+        } else {
+          this.workspaceState.selectEntity(entityId);
+        }
         return;
       }
     }
 
-    this.workspaceState.selectEntity(null);
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      this.workspaceState.selectEntity(null);
+    }
   };
 
   private handleKeyDown = (event: KeyboardEvent): void => {
@@ -704,8 +879,27 @@ export class InteractionManager {
     }
 
     const isCtrlOrCmd = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
 
-    if (isCtrlOrCmd && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+    if (this.isPresentationModeActive?.()) {
+      if (key === 'escape' || (!isCtrlOrCmd && !event.altKey && key === 'z')) {
+        event.preventDefault();
+        this.onTogglePresentationMode?.();
+        return;
+      }
+      const flightKeys = [
+        'w', 'a', 's', 'd', 'q', 'e', ' ', 'shift',
+        'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
+        'control', 'meta', 'alt'
+      ];
+      if (flightKeys.includes(key)) {
+        return;
+      }
+      this.onPresentationUnassignedKey?.();
+      return;
+    }
+
+    if (isCtrlOrCmd && key === 'z' && !event.shiftKey) {
       event.preventDefault();
       this.workspaceState.history.undo();
       return;
@@ -720,7 +914,37 @@ export class InteractionManager {
       return;
     }
 
-    const key = event.key.toLowerCase();
+    if (isCtrlOrCmd && key === 'c') {
+      event.preventDefault();
+      this.workspaceState.copySelectedEntities();
+      return;
+    }
+
+    if (isCtrlOrCmd && key === 'v') {
+      event.preventDefault();
+      this.workspaceState.pasteClipboard();
+      return;
+    }
+
+    if (isCtrlOrCmd && event.shiftKey && key === 'g') {
+      event.preventDefault();
+      const selected = this.workspaceState.getSelectedEntity();
+      if (selected instanceof MirrorGroup) {
+        this.workspaceState.ungroupEntity(selected.id);
+      }
+      return;
+    }
+
+    if (isCtrlOrCmd && !event.shiftKey && key === 'g') {
+      event.preventDefault();
+      this.workspaceState.groupSelectedEntities('custom');
+      return;
+    }
+
+    if (!isCtrlOrCmd && !event.altKey && key === 'z') {
+      this.onTogglePresentationMode?.();
+      return;
+    }
 
     if (key === 't') {
       this.setTransformMode('translate');
@@ -750,6 +974,10 @@ export class InteractionManager {
     } else if (key === 'x') {
       this.setSnapping(!this.snapEnabled);
     } else if (key === 'escape') {
+      if (this.isPresentationModeActive?.()) {
+        this.onTogglePresentationMode?.();
+        return;
+      }
       if (this.isPickingEdge) {
         this.isPickingEdge = false;
         this.edgePickCallback = null;
@@ -759,9 +987,9 @@ export class InteractionManager {
         this.workspaceState.selectEntity(null);
       }
     } else if (key === 'delete' || key === 'backspace') {
-      const selected = this.workspaceState.getSelectedEntity();
-      if (selected) {
-        this.workspaceState.removeEntity(selected.id);
+      const selectedIds = this.workspaceState.getSelectedEntityIds();
+      if (selectedIds.length > 0) {
+        this.workspaceState.removeEntities(selectedIds);
       }
     }
   };

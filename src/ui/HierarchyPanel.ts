@@ -4,6 +4,7 @@ import { WorkspaceEntity } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
 import { MirrorGroup } from '../core/models/MirrorGroup';
 import { ReferenceObject } from '../core/models/ReferenceObject';
+import { customTemplateStore } from '../core/state/CustomTemplateStore';
 
 export class HierarchyPanel {
   private readonly container: HTMLElement;
@@ -88,6 +89,7 @@ export class HierarchyPanel {
               <span>+ 3-Mirror Corner</span>
             </button>
           </div>
+          <div id="custom-templates-section" class="custom-templates-section hidden"></div>
         </div>
 
         <div class="tree-section">
@@ -167,6 +169,67 @@ export class HierarchyPanel {
       }
     });
     this.workspaceState.onSelectionChanged(() => this.updateSelectionHighlight());
+    customTemplateStore.onChange(() => this.renderCustomTemplates());
+    this.renderCustomTemplates();
+  }
+
+  private renderCustomTemplates(): void {
+    const container = this.container.querySelector('#custom-templates-section') as HTMLElement | null;
+    if (!container) return;
+
+    const templates = customTemplateStore.loadAll();
+    if (templates.length === 0) {
+      container.classList.add('hidden');
+      container.innerHTML = '';
+      return;
+    }
+
+    container.classList.remove('hidden');
+    container.innerHTML = `
+      <span class="section-label template-section-label">Custom Templates</span>
+      <div class="custom-templates-list">
+        ${templates
+          .map(
+            (tpl) => `
+          <div class="custom-template-row">
+            <button type="button" class="spawn-btn custom-template-spawn" data-spawn-tpl-id="${tpl.id}" title="Spawn ${this.escapeHtml(tpl.name)}">
+              <span>+ ${this.escapeHtml(tpl.name)}</span>
+            </button>
+            <button type="button" class="tree-action-btn custom-template-del" data-del-tpl-id="${tpl.id}" title="Delete saved template">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+
+    const spawnBtns = container.querySelectorAll<HTMLButtonElement>('[data-spawn-tpl-id]');
+    spawnBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-spawn-tpl-id');
+        const tpl = templates.find((t) => t.id === id);
+        if (tpl) {
+          const group = this.workspaceState.spawnCustomTemplate(tpl);
+          this.expandedGroupIds.add(group.id);
+          this.updateList();
+        }
+      });
+    });
+
+    const delBtns = container.querySelectorAll<HTMLButtonElement>('[data-del-tpl-id]');
+    delBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-del-tpl-id');
+        if (id) {
+          customTemplateStore.delete(id);
+        }
+      });
+    });
   }
 
   public updateList(): void {
@@ -178,11 +241,11 @@ export class HierarchyPanel {
       return;
     }
 
-    const selectedId = this.workspaceState.getSelectedEntityId();
+    const selectedIds = new Set(this.workspaceState.getSelectedEntityIds());
     const topLevelEntities = entities.filter((e) => !e.parentId);
 
     const renderEntityRow = (entity: WorkspaceEntity, isChild = false): string => {
-      const isSelected = entity.id === selectedId;
+      const isSelected = selectedIds.has(entity.id);
       const isEditing = entity.id === this.editingEntityId;
       const iconSvg = this.getEntityIcon(entity);
       const isGroup = entity instanceof MirrorGroup;
@@ -200,6 +263,16 @@ export class HierarchyPanel {
         ? `<input type="text" class="tree-rename-input" value="${this.escapeHtml(entity.name)}" data-rename-id="${entity.id}" />`
         : `<span class="tree-item-name" title="Double click to rename">${this.escapeHtml(entity.name)}</span>`;
 
+      const extractBtnHtml = isChild
+        ? `<button class="tree-action-btn tree-extract-btn" data-extract-id="${entity.id}" title="Extract from Group">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            </svg>
+          </button>`
+        : '';
+
       let html = `
         <div class="tree-item ${isSelected ? 'selected' : ''} ${isChild ? 'tree-child-item' : ''}" data-id="${entity.id}">
           <div class="tree-item-main">
@@ -208,6 +281,7 @@ export class HierarchyPanel {
             ${nameContent}
           </div>
           <div class="tree-item-actions">
+            ${extractBtnHtml}
             <button class="tree-action-btn tree-edit-btn" data-edit-id="${entity.id}" title="Rename entity">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 20h9"></path>
@@ -259,6 +333,10 @@ export class HierarchyPanel {
     });
 
     const rows = this.listContainer.querySelectorAll<HTMLElement>('.tree-item');
+    const orderedIds = Array.from(rows)
+      .map((r) => r.getAttribute('data-id'))
+      .filter((id): id is string => Boolean(id));
+
     rows.forEach((row) => {
       row.addEventListener('click', (e) => {
         const target = e.target as HTMLElement;
@@ -266,7 +344,13 @@ export class HierarchyPanel {
 
         const id = row.getAttribute('data-id');
         if (id) {
-          this.workspaceState.selectEntity(id);
+          if (e.shiftKey) {
+            this.workspaceState.selectEntityRange(id, orderedIds);
+          } else if (e.ctrlKey || e.metaKey) {
+            this.workspaceState.toggleEntitySelection(id);
+          } else {
+            this.workspaceState.selectEntity(id);
+          }
         }
       });
     });
@@ -279,6 +363,17 @@ export class HierarchyPanel {
         const id = row?.getAttribute('data-id');
         if (id) {
           this.startRenaming(id);
+        }
+      });
+    });
+
+    const extractBtns = this.listContainer.querySelectorAll<HTMLButtonElement>('.tree-extract-btn');
+    extractBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-extract-id');
+        if (id) {
+          this.workspaceState.extractChildFromGroup(id);
         }
       });
     });
@@ -313,11 +408,9 @@ export class HierarchyPanel {
       const commit = () => {
         const id = input.getAttribute('data-rename-id');
         if (id) {
-          const entity = this.workspaceState.getEntity(id);
           const newName = input.value.trim();
-          if (entity && newName.length > 0) {
-            entity.name = newName;
-            entity.notifyChanged();
+          if (newName.length > 0) {
+            this.workspaceState.renameEntity(id, newName);
           }
         }
         this.editingEntityId = null;
@@ -342,11 +435,11 @@ export class HierarchyPanel {
   }
 
   private updateSelectionHighlight(): void {
-    const selectedId = this.workspaceState.getSelectedEntityId();
+    const selectedIds = new Set(this.workspaceState.getSelectedEntityIds());
     const rows = this.listContainer.querySelectorAll<HTMLElement>('.tree-item');
     rows.forEach((row) => {
       const id = row.getAttribute('data-id');
-      row.classList.toggle('selected', id === selectedId);
+      row.classList.toggle('selected', Boolean(id && selectedIds.has(id)));
     });
   }
 

@@ -1,15 +1,18 @@
 import * as THREE from 'three';
 import { WorkspaceState } from '../core/state/WorkspaceState';
-import { WorkspaceEntity, RotationAxisMode } from '../core/models/Entity';
+import { WorkspaceEntity, RotationAxisMode, rotateEntityAroundAxis } from '../core/models/Entity';
 import { Mirror } from '../core/models/Mirror';
 import {
   MirrorGroup,
+  TemplateAdjustMode,
   WEDGE_MIN_ANGLE,
   WEDGE_MAX_ANGLE,
   CORNER_MIN_ANGLE,
   CORNER_MAX_ANGLE
 } from '../core/models/MirrorGroup';
-import { captureTransformSnapshot, TransformSnapshot, TransformCommand } from '../core/history/Command';
+import { classifyWedge, classifyCorner, CoxeterClassification } from '../core/geometry/CoxeterClassifier';
+import { customTemplateStore } from '../core/state/CustomTemplateStore';
+import { captureTransformSnapshot, TransformSnapshot, TransformCommand, BatchCommand } from '../core/history/Command';
 import { InteractionManager } from '../rendering/InteractionManager';
 
 export class InspectorPanel {
@@ -45,6 +48,7 @@ export class InspectorPanel {
     });
 
     this.workspaceState.onEntityUpdated((entity) => {
+      if (this.workspaceState.getSelectedEntities().length > 1) return;
       const selected = this.workspaceState.getSelectedEntity();
       if (selected && selected.id === entity.id) {
         this.syncInputs(entity);
@@ -52,10 +56,212 @@ export class InspectorPanel {
     });
   }
 
+  private renderCoxeterBadgeHtml(cls: CoxeterClassification): string {
+    const statusClass = cls.isFinite ? 'finite' : 'infinite';
+    const statusLabel = cls.isFinite ? 'Finite Group' : 'Infinite Chambers';
+    const countHtml =
+      cls.isFinite && cls.chamberCount !== null
+        ? `<span class="coxeter-count">${cls.chamberCount} chambers</span>`
+        : '';
+
+    return `
+      <div id="coxeter-status-badge" class="coxeter-badge ${statusClass}">
+        <div class="coxeter-badge-top">
+          <span class="coxeter-status-label">${statusLabel}</span>
+          <span class="coxeter-symbol">${cls.symbol}</span>
+        </div>
+        <div class="coxeter-badge-meta">
+          <span class="coxeter-name">${cls.name}</span>
+          ${countHtml}
+        </div>
+        <div class="coxeter-reason">${cls.reason}</div>
+      </div>
+    `;
+  }
+
+  private renderMultiSelection(selectedEntities: WorkspaceEntity[]): void {
+    const targets = this.workspaceState.getEffectiveTransformTargets();
+    const nonGroupTargets = targets.filter((e) => !(e instanceof MirrorGroup) && !e.parentId);
+    const allMirrors = nonGroupTargets.length >= 2 && nonGroupTargets.every((e) => e instanceof Mirror);
+    const canConvertWedge = allMirrors && nonGroupTargets.length === 2;
+    const canConvertCorner = allMirrors && nonGroupTargets.length === 3;
+
+    const centroid = new THREE.Vector3();
+    for (const t of targets) {
+      centroid.add(t.position);
+    }
+    if (targets.length > 0) {
+      centroid.divideScalar(targets.length);
+    }
+
+    this.container.classList.remove('hidden');
+    this.container.innerHTML = `
+      <div class="panel-header">
+        <div class="panel-header-title">
+          <span class="panel-title-text">${selectedEntities.length} Selected</span>
+        </div>
+        <button id="btn-delete-selected" class="danger-btn" title="Delete all selected entities">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+          <span>Delete All</span>
+        </button>
+      </div>
+
+      <div class="inspector-body">
+        <div class="multi-select-summary">
+          Transforming ${targets.length} top-level ${targets.length === 1 ? 'target' : 'targets'} around shared centroid.
+        </div>
+
+        ${
+          nonGroupTargets.length >= 2
+            ? `
+          <div class="property-group">
+            <span class="property-label">Group / Merge</span>
+            <div class="group-action-stack">
+              <button id="btn-group-custom" class="axis-inline-btn full-width-btn" type="button" title="Group selected entities into a single transformable unit (Ctrl+G)">Group Selected (Ctrl+G)</button>
+              ${
+                canConvertWedge
+                  ? `<button id="btn-group-wedge" class="axis-inline-btn full-width-btn" type="button" title="Convert 2 selected mirrors into a parametric 2-Mirror Wedge">Convert to 2-Mirror Wedge</button>`
+                  : ''
+              }
+              ${
+                canConvertCorner
+                  ? `<button id="btn-group-corner" class="axis-inline-btn full-width-btn" type="button" title="Convert 3 selected mirrors into a parametric 3-Mirror Corner">Convert to 3-Mirror Corner</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="property-group">
+          <span class="property-label">Centroid Position</span>
+          <div class="input-vec-row">
+            <label class="input-num-wrapper">
+              <span class="axis-tag">X</span>
+              <input type="number" step="0.1" class="transform-input" id="inp-multi-pos-x" value="${centroid.x.toFixed(2)}" />
+            </label>
+            <label class="input-num-wrapper">
+              <span class="axis-tag">Y</span>
+              <input type="number" step="0.1" class="transform-input" id="inp-multi-pos-y" value="${centroid.y.toFixed(2)}" />
+            </label>
+            <label class="input-num-wrapper">
+              <span class="axis-tag">Z</span>
+              <input type="number" step="0.1" class="transform-input" id="inp-multi-pos-z" value="${centroid.z.toFixed(2)}" />
+            </label>
+          </div>
+        </div>
+
+        <div class="property-group">
+          <span class="property-label">Rotate Around Centroid (Y)</span>
+          <div class="axis-step-grid">
+            <button id="btn-multi-rot-neg-45" class="axis-step-btn" type="button">-45&deg;</button>
+            <button id="btn-multi-rot-neg-15" class="axis-step-btn" type="button">-15&deg;</button>
+            <button id="btn-multi-rot-pos-15" class="axis-step-btn" type="button">+15&deg;</button>
+            <button id="btn-multi-rot-pos-45" class="axis-step-btn" type="button">+45&deg;</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelector('#btn-delete-selected')?.addEventListener('click', () => {
+      this.workspaceState.removeEntities(this.workspaceState.getSelectedEntityIds());
+    });
+
+    this.container.querySelector('#btn-group-custom')?.addEventListener('click', () => {
+      this.workspaceState.groupSelectedEntities('custom');
+    });
+    this.container.querySelector('#btn-group-wedge')?.addEventListener('click', () => {
+      this.workspaceState.groupSelectedEntities('wedge');
+    });
+    this.container.querySelector('#btn-group-corner')?.addEventListener('click', () => {
+      this.workspaceState.groupSelectedEntities('corner');
+    });
+
+    const applyMultiTranslation = () => {
+      const x = parseFloat((this.container.querySelector('#inp-multi-pos-x') as HTMLInputElement)?.value ?? '0');
+      const y = parseFloat((this.container.querySelector('#inp-multi-pos-y') as HTMLInputElement)?.value ?? '0');
+      const z = parseFloat((this.container.querySelector('#inp-multi-pos-z') as HTMLInputElement)?.value ?? '0');
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+
+      const currentTargets = this.workspaceState.getEffectiveTransformTargets();
+      if (currentTargets.length === 0) return;
+
+      const curCentroid = new THREE.Vector3();
+      for (const t of currentTargets) curCentroid.add(t.position);
+      curCentroid.divideScalar(currentTargets.length);
+
+      const delta = new THREE.Vector3(x, y, z).sub(curCentroid);
+      if (delta.lengthSq() < 1e-8) return;
+
+      const commands: TransformCommand[] = [];
+      for (const t of currentTargets) {
+        const before = captureTransformSnapshot(t);
+        t.setTransform(t.position.clone().add(delta), t.rotation.clone(), t.scale.clone());
+        const after = captureTransformSnapshot(t);
+        commands.push(new TransformCommand(this.workspaceState, t.id, before, after, `Translate ${t.name}`));
+      }
+      this.workspaceState.history.push(new BatchCommand(commands, `Translate ${commands.length} entities`));
+      this.interactionManager?.syncMultiSelectProxy();
+    };
+
+    const posInputs = this.container.querySelectorAll<HTMLInputElement>('#inp-multi-pos-x, #inp-multi-pos-y, #inp-multi-pos-z');
+    posInputs.forEach((inp) => {
+      inp.addEventListener('blur', applyMultiTranslation);
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') inp.blur();
+      });
+    });
+
+    const rotateMulti = (deg: number) => {
+      const currentTargets = this.workspaceState.getEffectiveTransformTargets();
+      if (currentTargets.length === 0) return;
+
+      const curCentroid = new THREE.Vector3();
+      for (const t of currentTargets) curCentroid.add(t.position);
+      curCentroid.divideScalar(currentTargets.length);
+
+      const rad = (deg * Math.PI) / 180;
+      const yAxis = new THREE.Vector3(0, 1, 0);
+      const commands: TransformCommand[] = [];
+      for (const t of currentTargets) {
+        const before = captureTransformSnapshot(t);
+        rotateEntityAroundAxis(t, curCentroid, yAxis, rad);
+        const after = captureTransformSnapshot(t);
+        commands.push(new TransformCommand(this.workspaceState, t.id, before, after, `Rotate ${t.name}`));
+      }
+      this.workspaceState.history.push(new BatchCommand(commands, `Rotate ${commands.length} entities by ${deg} deg`));
+      this.interactionManager?.syncMultiSelectProxy();
+    };
+
+    this.container.querySelector('#btn-multi-rot-neg-45')?.addEventListener('click', () => rotateMulti(-45));
+    this.container.querySelector('#btn-multi-rot-neg-15')?.addEventListener('click', () => rotateMulti(-15));
+    this.container.querySelector('#btn-multi-rot-pos-15')?.addEventListener('click', () => rotateMulti(15));
+    this.container.querySelector('#btn-multi-rot-pos-45')?.addEventListener('click', () => rotateMulti(45));
+  }
+
   public update(selected: WorkspaceEntity | null): void {
+    const selectedEntities = this.workspaceState.getSelectedEntities();
+    if (selectedEntities.length > 1) {
+      this.renderMultiSelection(selectedEntities);
+      return;
+    }
+
     if (!selected) {
-      this.container.classList.add('hidden');
-      this.container.innerHTML = '';
+      this.container.classList.remove('hidden');
+      this.container.innerHTML = `
+        <div class="panel-header">
+          <div class="panel-header-title">
+            <span class="panel-title-text">Properties</span>
+          </div>
+        </div>
+        <div class="inspector-empty-state">
+          Select an entity or group to inspect properties.
+        </div>
+      `;
       return;
     }
 
@@ -93,38 +299,95 @@ export class InspectorPanel {
         </div>
       `;
     } else if (selected instanceof MirrorGroup) {
-      const isWedge = selected.templateType === 'wedge';
-      const minAngle = isWedge ? WEDGE_MIN_ANGLE : CORNER_MIN_ANGLE;
-      const maxAngle = isWedge ? WEDGE_MAX_ANGLE : CORNER_MAX_ANGLE;
-      const presets = isWedge ? [90, 60, 45, 36] : [90, 72];
-      const angleLabel = isWedge ? 'Dihedral Angle (deg)' : 'Pairwise Dihedral Angle (deg)';
-
-      mirrorTelemetryHtml = `
+      const saveTemplateHtml = `
         <div class="property-group">
-          <span class="property-label">${angleLabel}</span>
-          <div class="template-angle-row">
-            <input type="range" id="inp-group-angle-range" class="template-angle-slider" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(0)}" />
-            <input type="number" id="inp-group-angle-num" class="template-angle-num" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(1)}" />
-          </div>
-          <div class="template-preset-row">
-            ${presets
-              .map(
-                (deg) =>
-                  `<button type="button" class="template-preset-btn ${Math.abs(selected.dihedralAngleDeg - deg) < 0.1 ? 'active' : ''}" data-angle-preset="${deg}">${deg}&deg;</button>`
-              )
-              .join('')}
+          <button id="btn-ungroup-selected" class="axis-inline-btn full-width-btn" type="button" title="Dissolve group while keeping children in place (Ctrl+Shift+G)">Ungroup (Ctrl+Shift+G)</button>
+        </div>
+        <div class="property-group">
+          <span class="property-label">Custom Template</span>
+          <div class="save-template-row">
+            <input type="text" id="inp-save-template-name" class="save-template-input" value="${this.escapeHtml(selected.name)}" placeholder="Template name" />
+            <button id="btn-save-template" class="axis-inline-btn" type="button" title="Save this group to Custom Templates">Save as Template</button>
           </div>
         </div>
       `;
+
+      if (selected.templateType === 'custom') {
+        mirrorTelemetryHtml = saveTemplateHtml;
+      } else {
+        const isWedge = selected.templateType === 'wedge';
+        const adjMode = selected.adjustMode;
+        const minAngle = isWedge ? WEDGE_MIN_ANGLE : CORNER_MIN_ANGLE;
+        const maxAngle = isWedge ? WEDGE_MAX_ANGLE : CORNER_MAX_ANGLE;
+        const presets = isWedge ? [90, 60, 45, 36] : [90, 72, 65, 120];
+        const cls = isWedge ? classifyWedge(selected.dihedralAngleDeg) : classifyCorner(selected.dihedralAngleDeg);
+        const angleLabel = isWedge ? 'Dihedral Angle (deg)' : 'Corner Dihedral Angle (deg)';
+
+        const modeToggleHtml = `
+          <div class="property-group">
+            <span class="property-label">Adjustment Mode</span>
+            <div class="tool-segmented-group full-width" role="group" aria-label="Template adjustment mode">
+              <button id="btn-mode-symmetric" class="tool-segment-btn ${adjMode === 'symmetric' ? 'active' : ''}" type="button" title="Rotate mirrors symmetrically around center/axis">Symmetric</button>
+              <button id="btn-mode-anchored" class="tool-segment-btn ${adjMode === 'anchored' ? 'active' : ''}" type="button" title="Keep reference mirror anchored while adjusting others">Anchored</button>
+            </div>
+          </div>
+        `;
+
+        mirrorTelemetryHtml = `
+          ${this.renderCoxeterBadgeHtml(cls)}
+          ${modeToggleHtml}
+          <div class="property-group">
+            <span class="property-label">${angleLabel}</span>
+            <div class="template-angle-row">
+              <input type="range" id="inp-group-angle-range" class="template-angle-slider" min="${minAngle}" max="${maxAngle}" step="1" value="${selected.dihedralAngleDeg.toFixed(0)}" />
+              <input type="number" id="inp-group-angle-num" class="template-angle-num" min="${minAngle}" max="${maxAngle}" step="0.5" value="${selected.dihedralAngleDeg.toFixed(1)}" />
+            </div>
+            <div class="template-preset-row">
+              ${presets
+                .map(
+                  (deg) =>
+                    `<button type="button" class="template-preset-btn ${Math.abs(selected.dihedralAngleDeg - deg) < 0.1 ? 'active' : ''}" data-angle-preset="${deg}">${deg}&deg;</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          ${saveTemplateHtml}
+        `;
+      }
     }
 
     const anchor = selected.customAxisAnchor;
     const dir = selected.customAxisDirection;
+    const showTemplatePrompt =
+      selected instanceof MirrorGroup &&
+      this.workspaceState.getPendingTemplatePromptGroupId() === selected.id;
+
+    const templatePromptHtml = showTemplatePrompt
+      ? `
+        <div id="group-template-prompt" class="template-prompt-card">
+          <div class="template-prompt-title">Group created. Save as a repeatable template?</div>
+          <input type="text" id="inp-prompt-template-name" class="save-template-input" value="${this.escapeHtml(selected.name)}" placeholder="Template name" />
+          <div class="template-prompt-actions">
+            <button id="btn-prompt-save-template" class="axis-inline-btn" type="button">Save Template</button>
+            <button id="btn-prompt-skip-template" class="axis-inline-btn secondary-inline-btn" type="button">Skip</button>
+          </div>
+        </div>
+      `
+      : '';
+
+    const extractChildHtml =
+      !(selected instanceof MirrorGroup) && selected.parentId
+        ? `
+        <div class="property-group">
+          <button id="btn-extract-from-group" class="axis-inline-btn full-width-btn" type="button" title="Break this child out of its parent group while preserving world position">Extract from Group</button>
+        </div>
+      `
+        : '';
 
     this.container.innerHTML = `
       <div class="panel-header">
         <div class="panel-header-title">
-          <span class="panel-title-text">${selected.name}</span>
+          <span class="panel-title-text">Properties</span>
         </div>
         <button id="btn-delete-selected" class="danger-btn" title="Delete selected object">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -136,6 +399,14 @@ export class InspectorPanel {
       </div>
 
       <div class="inspector-body">
+        ${templatePromptHtml}
+        ${extractChildHtml}
+
+        <div class="property-group">
+          <span class="property-label">Name</span>
+          <input type="text" id="inp-entity-name" class="entity-name-input" value="${this.escapeHtml(selected.name)}" aria-label="Entity name" />
+        </div>
+
         <div class="property-group">
           <span class="property-label">Position</span>
           <div class="input-vec-row">
@@ -290,6 +561,29 @@ export class InspectorPanel {
       });
     }
 
+    this.container.querySelector('#btn-extract-from-group')?.addEventListener('click', () => {
+      this.workspaceState.extractChildFromGroup(selected.id);
+    });
+
+    const nameInput = this.container.querySelector('#inp-entity-name') as HTMLInputElement | null;
+    if (nameInput) {
+      nameInput.addEventListener('blur', () => {
+        const trimmed = nameInput.value.trim();
+        if (trimmed.length > 0 && trimmed !== selected.name) {
+          this.workspaceState.renameEntity(selected.id, trimmed);
+        } else {
+          nameInput.value = selected.name;
+        }
+      });
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') nameInput.blur();
+        if (e.key === 'Escape') {
+          nameInput.value = selected.name;
+          nameInput.blur();
+        }
+      });
+    }
+
     const setMode = (mode: RotationAxisMode) => {
       selected.setRotationAxisMode(mode);
       if (this.interactionManager) {
@@ -383,77 +677,125 @@ export class InspectorPanel {
     this.container.querySelector('#btn-rot-step-pos-45')?.addEventListener('click', () => applyStepRotation(45));
 
     if (selected instanceof MirrorGroup) {
-      const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;
-      const numInput = this.container.querySelector('#inp-group-angle-num') as HTMLInputElement | null;
-      let angleDragBefore: TransformSnapshot | null = null;
-
-      const commitAngleHistory = (before: TransformSnapshot | null, angleVal: number) => {
-        if (!before) return;
-        const after = captureTransformSnapshot(selected);
-        if (before.dihedralAngleDeg !== after.dihedralAngleDeg) {
-          this.workspaceState.history.push(
-            new TransformCommand(
-              this.workspaceState,
-              selected.id,
-              before,
-              after,
-              `Set ${selected.name} angle to ${angleVal.toFixed(1)} deg`
-            )
-          );
-        }
-      };
-
-      if (rangeInput) {
-        rangeInput.addEventListener('pointerdown', () => {
-          angleDragBefore = captureTransformSnapshot(selected);
-        });
-        rangeInput.addEventListener('input', () => {
-          const val = parseFloat(rangeInput.value);
-          if (Number.isFinite(val)) {
-            this.workspaceState.updateGroupAngle(selected, val);
-            if (numInput) numInput.value = val.toFixed(1);
-          }
-        });
-        rangeInput.addEventListener('change', () => {
-          const val = parseFloat(rangeInput.value);
-          if (Number.isFinite(val)) {
-            commitAngleHistory(angleDragBefore, val);
-          }
-          angleDragBefore = null;
-        });
-      }
-
-      if (numInput) {
-        numInput.addEventListener('focus', () => {
-          this.isEditingInputField = true;
-          angleDragBefore = captureTransformSnapshot(selected);
-        });
-        numInput.addEventListener('blur', () => {
-          this.isEditingInputField = false;
-          const val = parseFloat(numInput.value);
-          if (Number.isFinite(val)) {
-            this.workspaceState.updateGroupAngle(selected, val);
-            commitAngleHistory(angleDragBefore, selected.dihedralAngleDeg);
-          }
-          angleDragBefore = null;
-          this.syncInputs(selected);
-        });
-        numInput.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') numInput.blur();
-        });
-      }
-
-      const presetBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-angle-preset]');
-      presetBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = parseFloat(btn.getAttribute('data-angle-preset') ?? '60');
-          if (!Number.isFinite(val)) return;
-          const before = captureTransformSnapshot(selected);
-          this.workspaceState.updateGroupAngle(selected, val);
-          commitAngleHistory(before, val);
-          this.syncInputs(selected);
-        });
+      const promptEl = this.container.querySelector('#group-template-prompt') as HTMLElement | null;
+      const promptNameInput = this.container.querySelector('#inp-prompt-template-name') as HTMLInputElement | null;
+      this.container.querySelector('#btn-prompt-save-template')?.addEventListener('click', () => {
+        const tplName = promptNameInput?.value.trim() || selected.name;
+        const saved = this.workspaceState.buildSavedTemplateFromGroup(selected, tplName);
+        customTemplateStore.save(saved);
+        this.workspaceState.clearPendingTemplatePrompt();
+        promptEl?.remove();
       });
+      this.container.querySelector('#btn-prompt-skip-template')?.addEventListener('click', () => {
+        this.workspaceState.clearPendingTemplatePrompt();
+        promptEl?.remove();
+      });
+
+      this.container.querySelector('#btn-ungroup-selected')?.addEventListener('click', () => {
+        this.workspaceState.ungroupEntity(selected.id);
+      });
+
+      const saveNameInput = this.container.querySelector('#inp-save-template-name') as HTMLInputElement | null;
+      const saveBtn = this.container.querySelector('#btn-save-template') as HTMLButtonElement | null;
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const tplName = saveNameInput?.value.trim() || selected.name;
+          const saved = this.workspaceState.buildSavedTemplateFromGroup(selected, tplName);
+          customTemplateStore.save(saved);
+          const prevText = saveBtn.textContent;
+          saveBtn.textContent = 'Saved';
+          setTimeout(() => {
+            if (saveBtn.isConnected) saveBtn.textContent = prevText;
+          }, 1200);
+        });
+      }
+
+      if (selected.templateType !== 'custom') {
+        const commitGroupHistory = (before: TransformSnapshot | null, desc: string) => {
+          if (!before) return;
+          const after = captureTransformSnapshot(selected);
+          const angleChanged = before.dihedralAngleDeg !== after.dihedralAngleDeg;
+          const modeChanged = before.adjustMode !== after.adjustMode;
+
+          if (angleChanged || modeChanged) {
+            this.workspaceState.history.push(
+              new TransformCommand(this.workspaceState, selected.id, before, after, desc)
+            );
+          }
+        };
+
+        const setAdjMode = (adjMode: TemplateAdjustMode) => {
+          const before = captureTransformSnapshot(selected);
+          this.workspaceState.setGroupAdjustMode(selected, adjMode);
+          commitGroupHistory(before, `Set ${selected.name} mode to ${adjMode}`);
+          this.syncInputs(selected);
+        };
+
+        this.container.querySelector('#btn-mode-symmetric')?.addEventListener('click', () => setAdjMode('symmetric'));
+        this.container.querySelector('#btn-mode-anchored')?.addEventListener('click', () => setAdjMode('anchored'));
+
+        const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;
+        const numInput = this.container.querySelector('#inp-group-angle-num') as HTMLInputElement | null;
+        let angleDragBefore: TransformSnapshot | null = null;
+
+        const updateBadge = () => {
+          const cls =
+            selected.templateType === 'wedge'
+              ? classifyWedge(selected.dihedralAngleDeg)
+              : classifyCorner(selected.dihedralAngleDeg);
+          this.updateCoxeterBadgeDom(cls);
+        };
+
+        if (rangeInput) {
+          rangeInput.addEventListener('pointerdown', () => {
+            angleDragBefore = captureTransformSnapshot(selected);
+          });
+          rangeInput.addEventListener('input', () => {
+            const val = parseFloat(rangeInput.value);
+            if (Number.isFinite(val)) {
+              this.workspaceState.updateGroupAngle(selected, val);
+              if (numInput) numInput.value = val.toFixed(1);
+              updateBadge();
+            }
+          });
+          rangeInput.addEventListener('change', () => {
+            commitGroupHistory(angleDragBefore, `Set ${selected.name} angle to ${selected.dihedralAngleDeg.toFixed(1)} deg`);
+            angleDragBefore = null;
+          });
+        }
+
+        if (numInput) {
+          numInput.addEventListener('focus', () => {
+            this.isEditingInputField = true;
+            angleDragBefore = captureTransformSnapshot(selected);
+          });
+          numInput.addEventListener('blur', () => {
+            this.isEditingInputField = false;
+            const val = parseFloat(numInput.value);
+            if (Number.isFinite(val)) {
+              this.workspaceState.updateGroupAngle(selected, val);
+              commitGroupHistory(angleDragBefore, `Set ${selected.name} angle to ${selected.dihedralAngleDeg.toFixed(1)} deg`);
+            }
+            angleDragBefore = null;
+            this.syncInputs(selected);
+          });
+          numInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') numInput.blur();
+          });
+        }
+
+        const presetBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-angle-preset]');
+        presetBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const val = parseFloat(btn.getAttribute('data-angle-preset') ?? '60');
+            if (!Number.isFinite(val)) return;
+            const before = captureTransformSnapshot(selected);
+            this.workspaceState.updateGroupAngle(selected, val);
+            commitGroupHistory(before, `Set ${selected.name} angle to ${val} deg`);
+            this.syncInputs(selected);
+          });
+        });
+      }
     }
 
     const inputs = this.container.querySelectorAll<HTMLInputElement>('.transform-input');
@@ -612,9 +954,9 @@ export class InspectorPanel {
   private syncInputs(entity: WorkspaceEntity): void {
     if (this.isEditingInputField) return;
 
-    const titleEl = this.container.querySelector('.panel-title-text');
-    if (titleEl && titleEl.textContent !== entity.name) {
-      titleEl.textContent = entity.name;
+    const nameInput = this.container.querySelector('#inp-entity-name') as HTMLInputElement | null;
+    if (nameInput && document.activeElement !== nameInput && nameInput.value !== entity.name) {
+      nameInput.value = entity.name;
     }
 
     const updateVal = (id: string, val: string) => {
@@ -678,7 +1020,16 @@ export class InspectorPanel {
       if (elPlane) {
         elPlane.textContent = `${normal.x.toFixed(2)}x + ${normal.y.toFixed(2)}y + ${normal.z.toFixed(2)}z + ${plane.constant.toFixed(2)} = 0`;
       }
-    } else if (entity instanceof MirrorGroup) {
+    } else if (entity instanceof MirrorGroup && entity.templateType !== 'custom') {
+      this.container.querySelector('#btn-mode-symmetric')?.classList.toggle('active', entity.adjustMode === 'symmetric');
+      this.container.querySelector('#btn-mode-anchored')?.classList.toggle('active', entity.adjustMode === 'anchored');
+
+      const cls =
+        entity.templateType === 'wedge'
+          ? classifyWedge(entity.dihedralAngleDeg)
+          : classifyCorner(entity.dihedralAngleDeg);
+      this.updateCoxeterBadgeDom(cls);
+
       const rangeInput = this.container.querySelector('#inp-group-angle-range') as HTMLInputElement | null;
       const numInput = this.container.querySelector('#inp-group-angle-num') as HTMLInputElement | null;
       if (rangeInput && document.activeElement !== rangeInput) {
@@ -695,11 +1046,26 @@ export class InspectorPanel {
     }
   }
 
+  private updateCoxeterBadgeDom(cls: CoxeterClassification): void {
+    const badge = this.container.querySelector('#coxeter-status-badge');
+    if (!badge) return;
+    badge.outerHTML = this.renderCoxeterBadgeHtml(cls);
+  }
+
   private isVectorEqual(a: THREE.Vector3, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
     return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
   }
 
   private isEulerEqual(a: THREE.Euler, b: { x: number; y: number; z: number }, eps = 1e-4): boolean {
     return Math.abs(a.x - b.x) < eps && Math.abs(a.y - b.y) < eps && Math.abs(a.z - b.z) < eps;
+  }
+
+  private escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
   }
 }

@@ -4,11 +4,22 @@ import { MIN_REFLECTION_DEPTH, MAX_REFLECTION_DEPTH } from '../rendering/Chamber
 
 export type EnvironmentTheme = 'dark' | 'slate' | 'bright';
 
+export interface GridSettings {
+  size: number;
+  showXZ: boolean;
+  showXY: boolean;
+  showYZ: boolean;
+}
+
 export interface TopToolbarOptions {
   onEnvironmentChange?: (theme: EnvironmentTheme) => void;
   onMirrorModeChange?: (mode: MirrorDisplayMode) => void;
   onDepthChange?: (depth: number) => void;
   initialDepth?: number;
+  onTogglePresentationMode?: () => void;
+  onOpenManual?: () => void;
+  onGridSettingsChange?: (settings: GridSettings) => void;
+  initialGridSettings?: GridSettings;
 }
 
 export class TopToolbar {
@@ -17,21 +28,31 @@ export class TopToolbar {
   private readonly onEnvironmentChange?: (theme: EnvironmentTheme) => void;
   private readonly onMirrorModeChange?: (mode: MirrorDisplayMode) => void;
   private readonly onDepthChange?: (depth: number) => void;
+  private readonly onTogglePresentationMode?: () => void;
+  private readonly onOpenManual?: () => void;
+  private readonly onGridSettingsChange?: (settings: GridSettings) => void;
 
   private translateBtn!: HTMLButtonElement;
   private rotateBtn!: HTMLButtonElement;
   private scaleBtn!: HTMLButtonElement;
   private themeBtn!: HTMLButtonElement;
+  private gridBtn!: HTMLButtonElement;
+  private gridPopover!: HTMLElement;
+  private presentationBtn!: HTMLButtonElement;
+  private manualBtn!: HTMLButtonElement;
 
   private modeOpticalBtn!: HTMLButtonElement;
   private modeChambersBtn!: HTMLButtonElement;
   private modeOffBtn!: HTMLButtonElement;
 
-  private readonly depthButtons: Map<number, HTMLButtonElement> = new Map();
+  private depthDecBtn!: HTMLButtonElement;
+  private depthIncBtn!: HTMLButtonElement;
+  private depthInput!: HTMLInputElement;
 
-  private currentTheme: EnvironmentTheme = 'dark';
+  private currentTheme: EnvironmentTheme = 'slate';
   private currentMirrorMode: MirrorDisplayMode = 'optical';
   private currentDepth = 2;
+  private gridSettings: GridSettings;
 
   constructor(
     parent: HTMLElement,
@@ -42,7 +63,13 @@ export class TopToolbar {
     this.onEnvironmentChange = options.onEnvironmentChange;
     this.onMirrorModeChange = options.onMirrorModeChange;
     this.onDepthChange = options.onDepthChange;
+    this.onTogglePresentationMode = options.onTogglePresentationMode;
+    this.onOpenManual = options.onOpenManual;
+    this.onGridSettingsChange = options.onGridSettingsChange;
     this.currentDepth = options.initialDepth ?? 2;
+    this.gridSettings = options.initialGridSettings
+      ? { ...options.initialGridSettings }
+      : { size: 32, showXZ: true, showXY: false, showYZ: false };
 
     this.container = document.createElement('header');
     this.container.className = 'top-header-toolbar';
@@ -127,16 +154,74 @@ export class TopToolbar {
 
         <div class="tool-segmented-group depth-group" role="group" aria-label="Reflection recursion depth">
           <span class="segment-label">Depth</span>
-          <button id="btn-depth-1" class="tool-segment-btn" title="Reflection depth: 1 pass">1</button>
-          <button id="btn-depth-2" class="tool-segment-btn active" title="Reflection depth: 2 passes (supports corner mirror chambers)">2</button>
-          <button id="btn-depth-3" class="tool-segment-btn" title="Reflection depth: 3 passes (multi-chamber recursion)">3</button>
-          <button id="btn-depth-4" class="tool-segment-btn" title="Reflection depth: 4 passes (high-order recursive chambers)">4</button>
-          <button id="btn-depth-5" class="tool-segment-btn" title="Reflection depth: 5 passes (deep cavity propagation)">5</button>
-          <button id="btn-depth-6" class="tool-segment-btn" title="Reflection depth: 6 passes (maximum depth, auto-pruned for performance)">6</button>
+          <button id="btn-depth-dec" class="tool-segment-btn depth-step-btn" type="button" title="Decrease reflection depth">-</button>
+          <input id="inp-depth" class="depth-num-input" type="number" min="${MIN_REFLECTION_DEPTH}" max="${MAX_REFLECTION_DEPTH}" value="${this.currentDepth}" aria-label="Reflection depth (${MIN_REFLECTION_DEPTH} to ${MAX_REFLECTION_DEPTH})" title="Reflection depth (${MIN_REFLECTION_DEPTH} to ${MAX_REFLECTION_DEPTH}, auto-capped at 500 virtual instances)" />
+          <button id="btn-depth-inc" class="tool-segment-btn depth-step-btn" type="button" title="Increase reflection depth">+</button>
         </div>
       </div>
 
       <div class="header-right">
+        <div class="grid-popover-wrapper">
+          <button id="btn-grid-popover" class="theme-cycle-btn" type="button" title="Grid size and reference planes">
+            <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="3" y1="9" x2="21" y2="9"></line>
+              <line x1="3" y1="15" x2="21" y2="15"></line>
+              <line x1="9" y1="3" x2="9" y2="21"></line>
+              <line x1="15" y1="3" x2="15" y2="21"></line>
+            </svg>
+            <span>Grid</span>
+          </button>
+          <div id="grid-settings-popover" class="grid-popover hidden" role="dialog" aria-label="Reference grid settings">
+            <div class="grid-popover-section">
+              <span class="property-label">Grid Size</span>
+              <div class="grid-size-presets">
+                ${[16, 32, 64, 128]
+                  .map(
+                    (sz) =>
+                      `<button type="button" class="template-preset-btn ${this.gridSettings.size === sz ? 'active' : ''}" data-grid-size="${sz}">${sz}</button>`
+                  )
+                  .join('')}
+              </div>
+              <input id="inp-grid-size" class="grid-size-input" type="number" min="8" max="256" step="2" value="${this.gridSettings.size}" aria-label="Custom grid size" />
+            </div>
+            <div class="grid-popover-section">
+              <span class="property-label">Reference Planes</span>
+              <label class="grid-plane-toggle">
+                <input id="chk-grid-xz" type="checkbox" ${this.gridSettings.showXZ ? 'checked' : ''} />
+                <span>XZ Floor (y = 0)</span>
+              </label>
+              <label class="grid-plane-toggle">
+                <input id="chk-grid-xy" type="checkbox" ${this.gridSettings.showXY ? 'checked' : ''} />
+                <span>XY Back (z = 0)</span>
+              </label>
+              <label class="grid-plane-toggle">
+                <input id="chk-grid-yz" type="checkbox" ${this.gridSettings.showYZ ? 'checked' : ''} />
+                <span>YZ Side (x = 0)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-presentation-mode" class="theme-cycle-btn" type="button" title="Presentation Mode (Hotkey: Z)">
+          <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+          <span>Presentation</span>
+        </button>
+
+        <button id="btn-open-manual-toolbar" class="theme-cycle-btn" type="button" title="Open Controls Manual">
+          <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span>Manual</span>
+        </button>
+
         <button id="btn-theme-cycle" class="theme-cycle-btn" title="Switch atmosphere theme">
           <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="5"></circle>
@@ -147,7 +232,7 @@ export class TopToolbar {
             <line x1="1" y1="12" x2="3" y2="12"></line>
             <line x1="21" y1="12" x2="23" y2="12"></line>
           </svg>
-          <span id="theme-display-label">Dark</span>
+          <span id="theme-display-label">Slate</span>
         </button>
       </div>
     `;
@@ -156,18 +241,18 @@ export class TopToolbar {
     this.rotateBtn = this.container.querySelector('#btn-mode-rotate') as HTMLButtonElement;
     this.scaleBtn = this.container.querySelector('#btn-mode-scale') as HTMLButtonElement;
     this.themeBtn = this.container.querySelector('#btn-theme-cycle') as HTMLButtonElement;
+    this.gridBtn = this.container.querySelector('#btn-grid-popover') as HTMLButtonElement;
+    this.gridPopover = this.container.querySelector('#grid-settings-popover') as HTMLElement;
+    this.presentationBtn = this.container.querySelector('#btn-presentation-mode') as HTMLButtonElement;
+    this.manualBtn = this.container.querySelector('#btn-open-manual-toolbar') as HTMLButtonElement;
 
     this.modeOpticalBtn = this.container.querySelector('#btn-mirror-optical') as HTMLButtonElement;
     this.modeChambersBtn = this.container.querySelector('#btn-mirror-chambers') as HTMLButtonElement;
     this.modeOffBtn = this.container.querySelector('#btn-mirror-off') as HTMLButtonElement;
 
-    this.depthButtons.clear();
-    for (let d = MIN_REFLECTION_DEPTH; d <= MAX_REFLECTION_DEPTH; d++) {
-      const btn = this.container.querySelector(`#btn-depth-${d}`) as HTMLButtonElement | null;
-      if (btn) {
-        this.depthButtons.set(d, btn);
-      }
-    }
+    this.depthDecBtn = this.container.querySelector('#btn-depth-dec') as HTMLButtonElement;
+    this.depthIncBtn = this.container.querySelector('#btn-depth-inc') as HTMLButtonElement;
+    this.depthInput = this.container.querySelector('#inp-depth') as HTMLInputElement;
   }
 
   private bindEvents(): void {
@@ -193,9 +278,98 @@ export class TopToolbar {
     this.modeChambersBtn.addEventListener('click', () => this.setMirrorMode('chambers'));
     this.modeOffBtn.addEventListener('click', () => this.setMirrorMode('disabled'));
 
-    for (const [depth, btn] of this.depthButtons.entries()) {
-      btn.addEventListener('click', () => this.setDepth(depth));
-    }
+    this.depthDecBtn.addEventListener('click', () => this.setDepth(this.currentDepth - 1));
+    this.depthIncBtn.addEventListener('click', () => this.setDepth(this.currentDepth + 1));
+
+    this.depthInput.addEventListener('input', () => {
+      if (this.depthInput.value.length > 2) {
+        this.depthInput.value = this.depthInput.value.slice(0, 2);
+      }
+      const parsed = parseInt(this.depthInput.value, 10);
+      if (Number.isFinite(parsed) && parsed >= MIN_REFLECTION_DEPTH && parsed <= MAX_REFLECTION_DEPTH) {
+        this.currentDepth = parsed;
+        if (this.onDepthChange) {
+          this.onDepthChange(parsed);
+        }
+      }
+    });
+
+    this.depthInput.addEventListener('blur', () => {
+      const parsed = parseInt(this.depthInput.value, 10);
+      this.setDepth(Number.isFinite(parsed) ? parsed : this.currentDepth);
+    });
+
+    this.depthInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        this.depthInput.blur();
+      }
+    });
+
+    this.presentationBtn.addEventListener('click', () => {
+      this.onTogglePresentationMode?.();
+    });
+
+    this.manualBtn.addEventListener('click', () => {
+      this.onOpenManual?.();
+    });
+
+    this.gridBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.gridPopover.classList.toggle('hidden');
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!this.gridPopover.classList.contains('hidden') && !this.gridPopover.contains(e.target as Node) && e.target !== this.gridBtn) {
+        this.gridPopover.classList.add('hidden');
+      }
+    });
+
+    const emitGridSettings = () => {
+      this.onGridSettingsChange?.({ ...this.gridSettings });
+    };
+
+    const gridSizeInput = this.container.querySelector('#inp-grid-size') as HTMLInputElement;
+    const gridPresetBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-grid-size]');
+
+    const applyGridSize = (sz: number) => {
+      const clamped = Math.max(8, Math.min(256, Math.round(sz)));
+      this.gridSettings.size = clamped;
+      gridSizeInput.value = String(clamped);
+      gridPresetBtns.forEach((b) => {
+        const val = parseInt(b.getAttribute('data-grid-size') ?? '0', 10);
+        b.classList.toggle('active', val === clamped);
+      });
+      emitGridSettings();
+    };
+
+    gridPresetBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = parseInt(btn.getAttribute('data-grid-size') ?? '32', 10);
+        if (Number.isFinite(val)) applyGridSize(val);
+      });
+    });
+
+    gridSizeInput.addEventListener('change', () => {
+      const val = parseInt(gridSizeInput.value, 10);
+      applyGridSize(Number.isFinite(val) ? val : this.gridSettings.size);
+    });
+
+    const chkXZ = this.container.querySelector('#chk-grid-xz') as HTMLInputElement;
+    const chkXY = this.container.querySelector('#chk-grid-xy') as HTMLInputElement;
+    const chkYZ = this.container.querySelector('#chk-grid-yz') as HTMLInputElement;
+
+    chkXZ.addEventListener('change', () => {
+      this.gridSettings.showXZ = chkXZ.checked;
+      emitGridSettings();
+    });
+    chkXY.addEventListener('change', () => {
+      this.gridSettings.showXY = chkXY.checked;
+      emitGridSettings();
+    });
+    chkYZ.addEventListener('change', () => {
+      this.gridSettings.showYZ = chkYZ.checked;
+      emitGridSettings();
+    });
 
     this.themeBtn.addEventListener('click', () => {
       if (this.currentTheme === 'dark') {
@@ -235,9 +409,7 @@ export class TopToolbar {
   public setDepth(depth: number): void {
     const clamped = Math.max(MIN_REFLECTION_DEPTH, Math.min(MAX_REFLECTION_DEPTH, Math.round(depth)));
     this.currentDepth = clamped;
-    for (const [btnDepth, btn] of this.depthButtons.entries()) {
-      btn.classList.toggle('active', btnDepth === clamped);
-    }
+    this.depthInput.value = String(clamped);
 
     if (this.onDepthChange) {
       this.onDepthChange(clamped);

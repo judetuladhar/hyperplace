@@ -6,6 +6,7 @@ export type ReferenceShape = 'cube' | 'sphere';
 export interface ReferenceObjectConfig {
   id?: string;
   name?: string;
+  parentId?: string;
   shape?: ReferenceShape;
   position?: THREE.Vector3;
   rotation?: THREE.Euler;
@@ -20,6 +21,7 @@ export class ReferenceObject implements WorkspaceEntity {
   public readonly kind = 'reference' as const;
   public readonly id: string;
   public name: string;
+  public parentId?: string;
   public readonly shape: ReferenceShape;
   public readonly position: THREE.Vector3;
   public readonly rotation: THREE.Euler;
@@ -35,6 +37,7 @@ export class ReferenceObject implements WorkspaceEntity {
     this.id = config.id ?? (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `ref_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     this.shape = config.shape ?? 'cube';
     this.name = config.name ?? (this.shape === 'cube' ? 'Reference Cube' : 'Reference Sphere');
+    this.parentId = config.parentId;
     this.position = config.position ? config.position.clone() : new THREE.Vector3(0, 1.0, 2.0);
     this.rotation = config.rotation ? config.rotation.clone() : new THREE.Euler(0, 0, 0);
     this.scale = config.scale ? config.scale.clone() : new THREE.Vector3(1, 1, 1);

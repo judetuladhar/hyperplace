@@ -5,9 +5,9 @@ import { ReferenceObject } from '../core/models/ReferenceObject';
 import { MirrorDisplayMode } from './MirrorView';
 
 export const MIN_REFLECTION_DEPTH = 1;
-export const MAX_REFLECTION_DEPTH = 6;
+export const MAX_REFLECTION_DEPTH = 99;
 export const MAX_VIRTUAL_GHOSTS = 500;
-export type ReflectionDepth = 1 | 2 | 3 | 4 | 5 | 6;
+export type ReflectionDepth = number;
 
 interface ChamberGhost {
   mesh: THREE.Mesh;
@@ -56,10 +56,17 @@ export class ChamberManager {
   private readonly modeListeners = new Set<(mode: MirrorDisplayMode) => void>();
   private readonly depthListeners = new Set<(depth: number) => void>();
   private readonly unbindEvents: Array<() => void> = [];
+  private readonly mirrorStencilRefs = new Map<string, number>();
+  private readonly onStencilMapUpdated?: (map: Map<string, number>) => void;
 
-  constructor(scene: THREE.Scene, workspaceState: WorkspaceState) {
+  constructor(
+    scene: THREE.Scene,
+    workspaceState: WorkspaceState,
+    onStencilMapUpdated?: (map: Map<string, number>) => void
+  ) {
     this.scene = scene;
     this.workspaceState = workspaceState;
+    this.onStencilMapUpdated = onStencilMapUpdated;
 
     this.group = new THREE.Group();
     this.group.name = 'VirtualChamberGroup';
@@ -141,19 +148,41 @@ export class ChamberManager {
     const mirrors = entities.filter((e): e is Mirror => e instanceof Mirror);
     const refObjects = entities.filter((e): e is ReferenceObject => e instanceof ReferenceObject);
 
-    if (mirrors.length === 0 || refObjects.length === 0) return;
+    const mirrorMap = new Map<string, Mirror>();
+    this.mirrorStencilRefs.clear();
+    for (let i = 0; i < mirrors.length; i++) {
+      const m = mirrors[i];
+      mirrorMap.set(m.id, m);
+      this.mirrorStencilRefs.set(m.id, (i % 255) + 1);
+    }
+    this.onStencilMapUpdated?.(this.mirrorStencilRefs);
+
+    if (mirrors.length === 0 || refObjects.length === 0) {
+      return;
+    }
 
     const isOptical = this.mode === 'optical';
     const queue: ReflectionNode[] = [];
-    const seenBySource = new Map<string, SeenTransform[]>();
+    const seenByKey = new Map<string, SeenTransform[]>();
+    const ghostCountBySource = new Map<string, number>();
+    const perObjectCap = Math.max(24, Math.floor(MAX_VIRTUAL_GHOSTS / refObjects.length));
     const ghostMatCache = new Map<string, THREE.MeshStandardMaterial>();
-    const outlineMatCache = new Map<number, THREE.LineBasicMaterial>();
+    const outlineMatCache = new Map<string, THREE.LineBasicMaterial>();
 
     // Seed BFS queue with each physical reference primitive
     for (const obj of refObjects) {
       const rootQuat = new THREE.Quaternion().setFromEuler(obj.rotation);
       const rootPos = obj.position.clone();
-      seenBySource.set(obj.id, [{ pos: rootPos, quat: rootQuat }]);
+      ghostCountBySource.set(obj.id, 0);
+
+      if (isOptical) {
+        for (const m of mirrors) {
+          const refId = this.mirrorStencilRefs.get(m.id) ?? 1;
+          seenByKey.set(`${obj.id}_${refId}`, [{ pos: rootPos, quat: rootQuat }]);
+        }
+      } else {
+        seenByKey.set(obj.id, [{ pos: rootPos, quat: rootQuat }]);
+      }
 
       queue.push({
         sourceObj: obj,
@@ -177,17 +206,39 @@ export class ChamberManager {
       const node = queue[head++];
       if (node.depth >= this.maxDepth) continue;
 
+      const objGhostCount = ghostCountBySource.get(node.sourceObj.id) ?? 0;
+      if (objGhostCount >= perObjectCap) {
+        this.lastBuildCapped = true;
+        continue;
+      }
+
       const nextDepth = node.depth + 1;
-      const seenList = seenBySource.get(node.sourceObj.id)!;
 
       for (const mirror of mirrors) {
         if (this.ghosts.length >= MAX_VIRTUAL_GHOSTS) {
           this.lastBuildCapped = true;
           break;
         }
+        if ((ghostCountBySource.get(node.sourceObj.id) ?? 0) >= perObjectCap) {
+          this.lastBuildCapped = true;
+          break;
+        }
 
         // Self-reflection loop prevention: mirror cannot reflect its own direct reflection
         if (mirror.id === node.lastMirrorId) continue;
+
+        // Mutual front-half-space check: prevent multi-bounce across mirrors behind each other
+        if (node.lastMirrorId !== null) {
+          const lastMirror = mirrorMap.get(node.lastMirrorId);
+          if (lastMirror && !this.areMirrorsMutuallyVisible(lastMirror, mirror)) {
+            continue;
+          }
+        } else {
+          // Direct reflection occlusion: cull only if all sample points on candidate are occluded
+          if (this.isMirrorFullyOccludedFromPoint(node.worldPosition, mirror, mirrors)) {
+            continue;
+          }
+        }
 
         const plane = mirror.getPlane();
         const dist = plane.distanceToPoint(node.worldPosition);
@@ -214,6 +265,14 @@ export class ChamberManager {
         const reflectedRotMatrix = refMatrix.clone().multiply(nodeMatrix).multiply(refMatrix);
         const reflectedQuat = new THREE.Quaternion().setFromRotationMatrix(reflectedRotMatrix);
 
+        const stencilRef = this.mirrorStencilRefs.get(mirror.id) ?? 1;
+        const dedupKey = isOptical ? `${node.sourceObj.id}_${stencilRef}` : node.sourceObj.id;
+        let seenList = seenByKey.get(dedupKey);
+        if (!seenList) {
+          seenList = [];
+          seenByKey.set(dedupKey, seenList);
+        }
+
         if (this.isDuplicateTransform(seenList, reflectedPos, reflectedQuat)) {
           continue;
         }
@@ -226,7 +285,7 @@ export class ChamberManager {
         const isCube = node.sourceObj.shape === 'cube';
         const ghostGeo = isCube ? this.boxGeo : this.sphereGeo;
 
-        const matKey = `${node.sourceObj.color}_${nextDepth}_${isOptical ? 1 : 0}`;
+        const matKey = `${node.sourceObj.id}_${nextDepth}_${isOptical ? stencilRef : 0}`;
         let ghostMat = ghostMatCache.get(matKey);
         if (!ghostMat) {
           ghostMat = new THREE.MeshStandardMaterial({
@@ -238,9 +297,10 @@ export class ChamberManager {
             emissive: isOptical ? 0x071e3d : 0x0284c7,
             emissiveIntensity: (isOptical ? 0.25 : 0.18) * depthDecay,
             depthTest: !isOptical,
+            depthWrite: false,
             stencilWrite: isOptical,
             stencilWriteMask: 0x00,
-            stencilRef: 1,
+            stencilRef,
             stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
             stencilFuncMask: 0xff
           });
@@ -252,28 +312,32 @@ export class ChamberManager {
         ghostMesh.position.copy(reflectedPos);
         ghostMesh.quaternion.copy(reflectedQuat);
         ghostMesh.scale.copy(node.sourceObj.scale);
-        ghostMesh.renderOrder = isOptical ? 2 : 0;
+        ghostMesh.frustumCulled = false;
+        ghostMesh.renderOrder = isOptical ? 2 : 1;
 
         const outlineGeo = isCube ? this.boxEdges : this.sphereEdges;
-        let outlineMat = outlineMatCache.get(nextDepth);
+        const outlineKey = `${nextDepth}_${isOptical ? stencilRef : 0}`;
+        let outlineMat = outlineMatCache.get(outlineKey);
         if (!outlineMat) {
           outlineMat = new THREE.LineBasicMaterial({
             color: 0x38bdf8,
             transparent: true,
             opacity: Math.max(0.08, (isOptical ? 0.75 : 0.45) * depthDecay),
             depthTest: !isOptical,
+            depthWrite: false,
             stencilWrite: isOptical,
             stencilWriteMask: 0x00,
-            stencilRef: 1,
+            stencilRef,
             stencilFunc: isOptical ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc,
             stencilFuncMask: 0xff
           });
-          outlineMatCache.set(nextDepth, outlineMat);
+          outlineMatCache.set(outlineKey, outlineMat);
           this.allocatedMaterials.push(outlineMat);
         }
 
         const ghostOutline = new THREE.LineSegments(outlineGeo, outlineMat);
-        ghostOutline.renderOrder = isOptical ? 2 : 0;
+        ghostOutline.frustumCulled = false;
+        ghostOutline.renderOrder = isOptical ? 2 : 1;
         ghostMesh.add(ghostOutline);
 
         // Ray connecting parent position to mirror surface to reflection
@@ -294,6 +358,10 @@ export class ChamberManager {
           outline: ghostOutline,
           rayLine
         });
+        ghostCountBySource.set(
+          node.sourceObj.id,
+          (ghostCountBySource.get(node.sourceObj.id) ?? 0) + 1
+        );
 
         if (nextDepth < this.maxDepth) {
           queue.push({
@@ -307,6 +375,67 @@ export class ChamberManager {
         }
       }
     }
+  }
+
+  private areMirrorsMutuallyVisible(mA: Mirror, mB: Mirror): boolean {
+    const planeA = mA.getPlane();
+    const planeB = mB.getPlane();
+    const vertsA = mA.getWorldVertices();
+    const vertsB = mB.getWorldVertices();
+
+    const aInFrontOfB = vertsA.some((v) => planeB.distanceToPoint(v) > 1e-3);
+    if (!aInFrontOfB) return false;
+
+    const bInFrontOfA = vertsB.some((v) => planeA.distanceToPoint(v) > 1e-3);
+    return bInFrontOfA;
+  }
+
+  private segmentIntersectsMirrorPolygon(
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    occluder: Mirror
+  ): boolean {
+    const dir = new THREE.Vector3().subVectors(p1, p0);
+    const len = dir.length();
+    if (len < 1e-5) return false;
+
+    const ray = new THREE.Ray(p0, dir.divideScalar(len));
+    const verts = occluder.getWorldVertices();
+    if (verts.length < 3) return false;
+
+    const target = new THREE.Vector3();
+    for (let i = 1; i < verts.length - 1; i++) {
+      const hit = ray.intersectTriangle(verts[0], verts[i], verts[i + 1], false, target);
+      if (hit) {
+        const dist = p0.distanceTo(hit);
+        if (dist > 1e-3 && dist < len - 1e-3) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isMirrorFullyOccludedFromPoint(
+    origin: THREE.Vector3,
+    candidate: Mirror,
+    allMirrors: Mirror[]
+  ): boolean {
+    const samples = [candidate.position, ...candidate.getWorldVertices()];
+    for (const pt of samples) {
+      let ptOccluded = false;
+      for (const other of allMirrors) {
+        if (other.id === candidate.id) continue;
+        if (this.segmentIntersectsMirrorPolygon(origin, pt, other)) {
+          ptOccluded = true;
+          break;
+        }
+      }
+      if (!ptOccluded) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private isDuplicateTransform(
