@@ -1,4 +1,5 @@
 # Hyperplace
+<img width="1280" height="694" alt="hyperplace-linkedin-media" src="https://github.com/user-attachments/assets/8eb3d688-b395-4122-bda1-f7149fb689e4" />
 
 Hyperplace is a browser-based research laboratory for studying planar mirror physics, stencil-buffered optical reflection apertures, and recursive virtual chamber propagation in real time.
 
