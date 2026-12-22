@@ -1,4 +1,4 @@
-import { WorkspaceState, ScenePresetId } from '../core/state/WorkspaceState';
+import { WorkspaceState } from '../core/state/WorkspaceState';
 import { InteractionManager } from '../rendering/InteractionManager';
 import { HierarchyPanel } from './HierarchyPanel';
 import { TopToolbar, EnvironmentTheme, GridSettings } from './TopToolbar';
@@ -19,7 +19,6 @@ export interface UIManagerOptions {
   onTogglePresentationMode?: () => void;
   onGridSettingsChange?: (settings: GridSettings) => void;
   initialGridSettings?: GridSettings;
-  onLoadPreset?: (preset: ScenePresetId) => void;
 }
 
 export class UIManager {
@@ -66,7 +65,6 @@ export class UIManager {
       onOpenManual: () => this.controlsManualModal.open(),
       onGridSettingsChange: options.onGridSettingsChange,
       initialGridSettings: options.initialGridSettings,
-      onLoadPreset: options.onLoadPreset,
       onStartTour: () => this.walkthroughManager.start(),
       onOpenAbout: () => this.aboutModal.open()
     });

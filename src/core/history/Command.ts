@@ -15,6 +15,7 @@ export interface EntitySnapshot {
   scale: { x: number; y: number; z: number };
   localVertices?: { x: number; y: number; z: number }[];
   zeroThickness?: boolean;
+  doubleSided?: boolean;
   hingeAxis?: HingeAxis;
   rotationAxisMode?: RotationAxisMode;
   customAxisAnchor?: { x: number; y: number; z: number };
@@ -39,6 +40,7 @@ export interface TransformSnapshot {
   rotation: { x: number; y: number; z: number };
   scale: { x: number; y: number; z: number };
   localVertices?: { x: number; y: number; z: number }[];
+  doubleSided?: boolean;
   dihedralAngleDeg?: number;
   adjustMode?: TemplateAdjustMode;
   wedgeCenterAngleRad?: number;
@@ -67,6 +69,7 @@ export function captureEntitySnapshot(entity: WorkspaceEntity): EntitySnapshot {
   if (entity instanceof Mirror) {
     base.localVertices = entity.localVertices.map((v) => ({ x: v.x, y: v.y, z: v.z }));
     base.zeroThickness = entity.zeroThickness;
+    base.doubleSided = entity.doubleSided;
     base.hingeAxis = entity.hingeAxis;
   } else if (entity instanceof ReferenceObject) {
     base.shape = entity.shape;
@@ -97,6 +100,7 @@ export function captureTransformSnapshot(entity: WorkspaceEntity): TransformSnap
 
   if (entity instanceof Mirror) {
     snapshot.localVertices = entity.localVertices.map((v) => ({ x: v.x, y: v.y, z: v.z }));
+    snapshot.doubleSided = entity.doubleSided;
   } else if (entity instanceof MirrorGroup) {
     snapshot.dihedralAngleDeg = entity.dihedralAngleDeg;
     snapshot.adjustMode = entity.adjustMode;
@@ -111,9 +115,16 @@ export function applyTransformSnapshot(entity: WorkspaceEntity, snapshot: Transf
   entity.rotation.set(snapshot.rotation.x, snapshot.rotation.y, snapshot.rotation.z);
   entity.scale.set(snapshot.scale.x, snapshot.scale.y, snapshot.scale.z);
 
-  if (entity instanceof Mirror && snapshot.localVertices) {
-    const verts = snapshot.localVertices.map((v) => new THREE.Vector3(v.x, v.y, v.z));
-    entity.setLocalVertices(verts);
+  if (entity instanceof Mirror) {
+    if (snapshot.doubleSided !== undefined) {
+      entity.doubleSided = snapshot.doubleSided;
+    }
+    if (snapshot.localVertices) {
+      const verts = snapshot.localVertices.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+      entity.setLocalVertices(verts);
+    } else {
+      entity.notifyChanged();
+    }
   } else if (entity instanceof MirrorGroup) {
     if (snapshot.dihedralAngleDeg !== undefined) {
       entity.dihedralAngleDeg = entity.clampAngle(snapshot.dihedralAngleDeg);
@@ -182,6 +193,7 @@ export function restoreEntityFromSnapshot(snapshot: EntitySnapshot): WorkspaceEn
       scale: new THREE.Vector3(snapshot.scale.x, snapshot.scale.y, snapshot.scale.z),
       localVertices: localVerts,
       zeroThickness: snapshot.zeroThickness ?? true,
+      doubleSided: snapshot.doubleSided ?? false,
       hingeAxis: snapshot.hingeAxis ?? 'center',
       rotationAxisMode: snapshot.rotationAxisMode ?? 'center',
       customAxisAnchor: customAnchor,

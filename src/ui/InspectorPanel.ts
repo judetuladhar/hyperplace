@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { WorkspaceState } from '../core/state/WorkspaceState';
 import { WorkspaceEntity, RotationAxisMode, rotateEntityAroundAxis } from '../core/models/Entity';
-import { Mirror } from '../core/models/Mirror';
+import { Mirror, MirrorShapePreset } from '../core/models/Mirror';
 import {
   MirrorGroup,
   TemplateAdjustMode,
@@ -12,15 +12,18 @@ import {
 } from '../core/models/MirrorGroup';
 import { classifyWedge, classifyCone, CoxeterClassification } from '../core/geometry/CoxeterClassifier';
 import { customTemplateStore } from '../core/state/CustomTemplateStore';
+import { customShapeStore } from '../core/state/CustomShapeStore';
 import { captureTransformSnapshot, TransformSnapshot, TransformCommand, BatchCommand } from '../core/history/Command';
 import { InteractionManager } from '../rendering/InteractionManager';
 import { DihedralInfoModal } from './ControlsManualModal';
+import { ShapeEditorModal } from './ShapeEditorModal';
 
 export class InspectorPanel {
   private readonly container: HTMLElement;
   private readonly workspaceState: WorkspaceState;
   private readonly interactionManager?: InteractionManager;
   private readonly dihedralInfoModal: DihedralInfoModal;
+  private readonly shapeEditorModal: ShapeEditorModal;
   private isEditingInputField = false;
   private inputFocusTransform: TransformSnapshot | null = null;
   private inputFocusAnchor: THREE.Vector3 | null = null;
@@ -31,6 +34,7 @@ export class InspectorPanel {
     this.workspaceState = workspaceState;
     this.interactionManager = interactionManager;
     this.dihedralInfoModal = new DihedralInfoModal(document.body);
+    this.shapeEditorModal = new ShapeEditorModal(document.body);
 
     this.container = document.createElement('aside');
     this.container.className = 'inspector-panel hidden';
@@ -55,6 +59,13 @@ export class InspectorPanel {
       const selected = this.workspaceState.getSelectedEntity();
       if (selected && selected.id === entity.id) {
         this.syncInputs(entity);
+      }
+    });
+
+    customShapeStore.subscribe(() => {
+      const selected = this.workspaceState.getSelectedEntity();
+      if (selected instanceof Mirror) {
+        this.update(selected);
       }
     });
   }
@@ -275,8 +286,83 @@ export class InspectorPanel {
       const mirror = selected as Mirror;
       const normal = mirror.getWorldNormal();
       const plane = mirror.getPlane();
+      const vertCount = mirror.localVertices.length;
+      const activeShape: MirrorShapePreset | null =
+        vertCount === 4
+          ? 'square'
+          : vertCount === 3
+            ? Math.abs(mirror.localVertices[2].x + 1) < 0.05
+              ? 'triangle'
+              : 'equilateral'
+            : vertCount === 5
+              ? 'pentagon'
+              : vertCount === 6
+                ? 'hexagon'
+                : vertCount === 8
+                  ? 'octagon'
+                  : vertCount >= 16
+                    ? 'circle'
+                    : null;
+
+      const shapePresets: Array<{ id: MirrorShapePreset; label: string }> = [
+        { id: 'square', label: 'Square' },
+        { id: 'triangle', label: 'Triangle' },
+        { id: 'equilateral', label: 'Equilateral' },
+        { id: 'pentagon', label: 'Pentagon' },
+        { id: 'hexagon', label: 'Hexagon' },
+        { id: 'octagon', label: 'Octagon' },
+        { id: 'circle', label: 'Circle' }
+      ];
+
+      const savedShapes = customShapeStore.loadAll();
+      const savedShapesHtml =
+        savedShapes.length > 0
+          ? `
+            <div class="saved-shapes-inspector">
+              <span class="property-label">Saved Shapes</span>
+              <div class="saved-shapes-list">
+                ${savedShapes
+                  .map(
+                    (s) => `
+                  <div class="saved-shape-chip">
+                    <button type="button" class="saved-shape-load-btn" data-apply-saved-shape="${s.id}" title="Apply ${this.escapeHtml(s.name)} (${s.vertices.length} pts)">
+                      ${this.escapeHtml(s.name)}
+                    </button>
+                    <button type="button" class="saved-shape-del" data-delete-saved-shape="${s.id}" title="Delete ${this.escapeHtml(s.name)}" aria-label="Delete ${this.escapeHtml(s.name)}">&times;</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+          : '';
 
       mirrorTelemetryHtml = `
+        <div class="property-group">
+          <span class="property-label" data-tooltip-id="mirror-surface">Surface</span>
+          <div class="tool-segmented-group full-width" role="group" aria-label="Mirror surface type">
+            <button id="btn-mirror-single" class="tool-segment-btn ${!mirror.doubleSided ? 'active' : ''}" type="button">Single-Sided</button>
+            <button id="btn-mirror-double" class="tool-segment-btn ${mirror.doubleSided ? 'active' : ''}" type="button">Double-Sided</button>
+          </div>
+        </div>
+
+        <div class="property-group">
+          <span class="property-label" data-tooltip-id="mirror-shape">Mirror Shape</span>
+          <div class="mirror-shape-grid">
+            ${shapePresets
+              .map(
+                (s) =>
+                  `<button type="button" class="template-preset-btn ${activeShape === s.id ? 'active' : ''}" data-mirror-shape="${s.id}">${s.label}</button>`
+              )
+              .join('')}
+            <button id="btn-edit-shape-2d" class="template-preset-btn mirror-shape-create-btn" type="button" title="Open interactive 2D polygon editor">
+              Create New Shape
+            </button>
+          </div>
+          ${savedShapesHtml}
+        </div>
+
         <div class="property-group">
           <span class="property-label">World Normal</span>
           <div class="vec-readout">
@@ -340,7 +426,7 @@ export class InspectorPanel {
                 <span class="template-info-tag">Conical Chamber</span>
               </div>
               <p class="template-info-text">
-                A 3-sided conical chamber formed by three planar mirrors meeting at an apex. Per Roe Goodman's analysis of conical reflection groups, equal angles close at <code>90&deg;</code> (<code>(2,2,2)</code>, 8 chambers); asymmetric spherical triples <code>(2,3,3)</code>, <code>(2,3,4)</code>, and <code>(2,3,5)</code> are available in <strong>Presets</strong>.
+                A 3-sided conical chamber formed by three planar mirrors meeting at an apex. Per Roe Goodman's analysis of conical reflection groups, equal angles close at <code>90&deg;</code> (<code>(2,2,2)</code>, 8 chambers).
               </p>
               <p class="template-info-tip">
                 Tip: Place a cube or sphere inside the front aperture and switch to <strong>Chambers</strong> mode to inspect the 3D tiling.
@@ -622,6 +708,79 @@ export class InspectorPanel {
           nameInput.value = selected.name;
           nameInput.blur();
         }
+      });
+    }
+
+    if (selected instanceof Mirror) {
+      const setMirrorDoubleSided = (doubleSided: boolean) => {
+        if (selected.doubleSided === doubleSided) return;
+        const before = captureTransformSnapshot(selected);
+        selected.setDoubleSided(doubleSided);
+        const after = captureTransformSnapshot(selected);
+        this.workspaceState.history.push(
+          new TransformCommand(
+            this.workspaceState,
+            selected.id,
+            before,
+            after,
+            `Set ${selected.name} to ${doubleSided ? 'double-sided' : 'single-sided'}`
+          )
+        );
+        this.update(selected);
+      };
+
+      this.container.querySelector('#btn-mirror-single')?.addEventListener('click', () => setMirrorDoubleSided(false));
+      this.container.querySelector('#btn-mirror-double')?.addEventListener('click', () => setMirrorDoubleSided(true));
+
+      this.container.querySelector('#btn-edit-shape-2d')?.addEventListener('click', () => {
+        this.shapeEditorModal.open(selected.localVertices, (newVerts) => {
+          const before = captureTransformSnapshot(selected);
+          selected.setLocalVertices(newVerts);
+          const after = captureTransformSnapshot(selected);
+          this.workspaceState.history.push(
+            new TransformCommand(this.workspaceState, selected.id, before, after, 'Edit mirror shape in 2D')
+          );
+          this.update(selected);
+        });
+      });
+
+      this.container.querySelectorAll<HTMLButtonElement>('[data-mirror-shape]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const shape = btn.getAttribute('data-mirror-shape') as MirrorShapePreset | null;
+          if (!shape) return;
+          const before = captureTransformSnapshot(selected);
+          selected.setShapePreset(shape);
+          const after = captureTransformSnapshot(selected);
+          this.workspaceState.history.push(
+            new TransformCommand(this.workspaceState, selected.id, before, after, `Change mirror shape to ${shape}`)
+          );
+          this.update(selected);
+        });
+      });
+
+      this.container.querySelectorAll<HTMLButtonElement>('[data-apply-saved-shape]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-apply-saved-shape');
+          const found = customShapeStore.loadAll().find((item) => item.id === id);
+          if (!found) return;
+          const before = captureTransformSnapshot(selected);
+          selected.setLocalVertices(found.vertices.map((v) => new THREE.Vector3(v.x, v.y, 0)));
+          const after = captureTransformSnapshot(selected);
+          this.workspaceState.history.push(
+            new TransformCommand(this.workspaceState, selected.id, before, after, `Apply saved shape ${found.name}`)
+          );
+          this.update(selected);
+        });
+      });
+
+      this.container.querySelectorAll<HTMLButtonElement>('[data-delete-saved-shape]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = btn.getAttribute('data-delete-saved-shape');
+          if (id) {
+            customShapeStore.delete(id);
+          }
+        });
       });
     }
 

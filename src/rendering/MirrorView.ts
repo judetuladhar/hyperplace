@@ -3,9 +3,80 @@ import { Mirror } from '../core/models/Mirror';
 
 export type MirrorDisplayMode = 'optical' | 'chambers' | 'disabled';
 
+let cachedBackingStripeTexture: THREE.CanvasTexture | null = null;
+
+function getBackingStripeTexture(): THREE.CanvasTexture {
+  if (cachedBackingStripeTexture) {
+    return cachedBackingStripeTexture;
+  }
+
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#141a24';
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.strokeStyle = '#243145';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'square';
+    for (let offset = -size; offset <= size * 2; offset += 32) {
+      ctx.beginPath();
+      ctx.moveTo(offset, 0);
+      ctx.lineTo(offset + size, size);
+      ctx.stroke();
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(0.85, 0.85);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  cachedBackingStripeTexture = texture;
+  return texture;
+}
+
+function triangulateLocalVertices(vertices: THREE.Vector3[], reverseWinding = false): number[] {
+  const n = vertices.length;
+  if (n < 3) return [];
+
+  const contour = vertices.map((v) => new THREE.Vector2(v.x, v.y));
+  const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+  const indices: number[] = [];
+  const wantPositive = !reverseWinding;
+
+  const pushOrientedTri = (a: number, b: number, c: number) => {
+    const pa = vertices[a];
+    const pb = vertices[b];
+    const pc = vertices[c];
+    const cross = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+    if ((wantPositive && cross < 0) || (!wantPositive && cross > 0)) {
+      indices.push(a, c, b);
+    } else {
+      indices.push(a, b, c);
+    }
+  };
+
+  if (faces.length > 0) {
+    for (const face of faces) {
+      pushOrientedTri(face[0], face[1], face[2]);
+    }
+    return indices;
+  }
+
+  for (let i = 1; i < n - 1; i++) {
+    pushOrientedTri(0, i, i + 1);
+  }
+  return indices;
+}
+
 export class MirrorView {
   public readonly group: THREE.Group;
   public readonly mesh: THREE.Mesh;
+  public readonly backReflectiveMesh: THREE.Mesh;
   public readonly edgeLine: THREE.LineLoop;
   public readonly normalArrow: THREE.ArrowHelper;
   public readonly backingMesh: THREE.Mesh;
@@ -15,6 +86,7 @@ export class MirrorView {
   private readonly mirror: Mirror;
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.MeshStandardMaterial;
+  private readonly backReflectiveMaterial: THREE.MeshStandardMaterial;
   private readonly edgeMaterial: THREE.LineBasicMaterial;
   private readonly backingMaterial: THREE.MeshStandardMaterial;
   private readonly handleMaterial: THREE.MeshStandardMaterial;
@@ -69,10 +141,36 @@ export class MirrorView {
     this.edgeLine.renderOrder = 2;
     this.group.add(this.edgeLine);
 
-    // Opaque non-reflective dark backing plate (strictly one-sided mirror back)
+    // Optional back-face reflective surface for double-sided mirrors
+    const backGeo = this.buildGeometry(mirror.localVertices, true);
+    this.backReflectiveMaterial = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      metalness: 0.95,
+      roughness: 0.08,
+      side: THREE.FrontSide,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilWriteMask: 0xff,
+      stencilRef: 2,
+      stencilFunc: THREE.AlwaysStencilFunc,
+      stencilZPass: THREE.ReplaceStencilOp
+    });
+    this.backReflectiveMesh = new THREE.Mesh(backGeo, this.backReflectiveMaterial);
+    this.backReflectiveMesh.position.set(0, 0, -0.002);
+    this.backReflectiveMesh.castShadow = true;
+    this.backReflectiveMesh.receiveShadow = true;
+    this.backReflectiveMesh.renderOrder = 1;
+    this.backReflectiveMesh.visible = mirror.doubleSided;
+    this.backReflectiveMesh.userData = { entityId: mirror.id, isMirror: true };
+    this.group.add(this.backReflectiveMesh);
+
+    // Opaque non-reflective striped backing plate (strictly one-sided mirror back)
     const backingGeo = this.buildBackingGeometry(mirror.localVertices);
     this.backingMaterial = new THREE.MeshStandardMaterial({
-      color: 0x141a24,
+      color: 0xffffff,
+      map: getBackingStripeTexture(),
       metalness: 0.1,
       roughness: 0.88,
       side: THREE.FrontSide
@@ -82,6 +180,7 @@ export class MirrorView {
     this.backingMesh.castShadow = true;
     this.backingMesh.receiveShadow = true;
     this.backingMesh.renderOrder = 0;
+    this.backingMesh.visible = !mirror.doubleSided;
     this.backingMesh.userData = { entityId: mirror.id, isMirror: true };
     this.group.add(this.backingMesh);
 
@@ -121,19 +220,16 @@ export class MirrorView {
     this.syncFromModel();
   }
 
-  private buildGeometry(vertices: THREE.Vector3[]): THREE.BufferGeometry {
+  private buildGeometry(vertices: THREE.Vector3[], reverseWinding = false): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
     const positionArray: number[] = [];
-    const indexArray: number[] = [];
 
     for (let i = 0; i < vertices.length; i++) {
       const v = vertices[i];
       positionArray.push(v.x, v.y, v.z);
     }
 
-    for (let i = 1; i < vertices.length - 1; i++) {
-      indexArray.push(0, i, i + 1);
-    }
+    const indexArray = triangulateLocalVertices(vertices, reverseWinding);
 
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positionArray, 3));
     geometry.setIndex(indexArray);
@@ -161,13 +257,22 @@ export class MirrorView {
       this.material.stencilWriteMask = 0xff;
       this.material.depthWrite = false;
       this.mesh.renderOrder = 1;
+      this.backReflectiveMaterial.stencilWrite = true;
+      this.backReflectiveMaterial.stencilWriteMask = 0xff;
+      this.backReflectiveMaterial.depthWrite = false;
+      this.backReflectiveMesh.renderOrder = 1;
     } else {
       this.material.stencilWrite = false;
       this.material.stencilWriteMask = 0x00;
       this.material.depthWrite = true;
       this.mesh.renderOrder = 0;
+      this.backReflectiveMaterial.stencilWrite = false;
+      this.backReflectiveMaterial.stencilWriteMask = 0x00;
+      this.backReflectiveMaterial.depthWrite = true;
+      this.backReflectiveMesh.renderOrder = 0;
     }
     this.material.needsUpdate = true;
+    this.backReflectiveMaterial.needsUpdate = true;
   }
 
   public setStencilRef(ref: number): void {
@@ -176,27 +281,33 @@ export class MirrorView {
     this.material.needsUpdate = true;
   }
 
+  public setBackStencilRef(ref: number): void {
+    if (this.backReflectiveMaterial.stencilRef === ref) return;
+    this.backReflectiveMaterial.stencilRef = ref;
+    this.backReflectiveMaterial.needsUpdate = true;
+  }
+
   public getDisplayMode(): MirrorDisplayMode {
     return this.displayMode;
   }
 
   public rebuildFromVertices(): void {
     const newPositions: number[] = [];
-    const indexArray: number[] = [];
     const vertices = this.mirror.localVertices;
 
     for (const v of vertices) {
       newPositions.push(v.x, v.y, v.z);
     }
 
-    for (let i = 1; i < vertices.length - 1; i++) {
-      indexArray.push(0, i, i + 1);
-    }
+    const indexArray = triangulateLocalVertices(vertices, false);
 
     this.geometry.setAttribute('position', new THREE.Float32BufferAttribute(newPositions, 3));
     this.geometry.setIndex(indexArray);
     this.geometry.computeVertexNormals();
     this.geometry.attributes.position.needsUpdate = true;
+
+    this.backReflectiveMesh.geometry.dispose();
+    this.backReflectiveMesh.geometry = this.buildGeometry(vertices, true);
 
     this.edgeLine.geometry.dispose();
     this.edgeLine.geometry = this.buildEdgeGeometry(vertices);
@@ -269,13 +380,15 @@ export class MirrorView {
   }
 
   public getHitMeshes(): THREE.Mesh[] {
-    return [this.mesh, this.backingMesh];
+    return [this.mesh, this.backingMesh, this.backReflectiveMesh];
   }
 
   public syncFromModel(): void {
     this.group.position.copy(this.mirror.position);
     this.group.rotation.copy(this.mirror.rotation);
     this.group.scale.copy(this.mirror.scale);
+    this.backingMesh.visible = !this.mirror.doubleSided;
+    this.backReflectiveMesh.visible = this.mirror.doubleSided;
     if (this.lastVerticesVersion !== this.mirror.verticesVersion) {
       this.lastVerticesVersion = this.mirror.verticesVersion;
       this.rebuildFromVertices();
@@ -291,10 +404,12 @@ export class MirrorView {
     if (this.isSelected) {
       this.edgeMaterial.color.setHex(0x38bdf8);
       this.material.emissive.setHex(0x0f2744);
+      this.backReflectiveMaterial.emissive.setHex(0x0f2744);
       this.normalArrow.visible = true;
     } else {
       this.edgeMaterial.color.setHex(0x475569);
       this.material.emissive.setHex(0x000000);
+      this.backReflectiveMaterial.emissive.setHex(0x000000);
       this.normalArrow.visible = false;
     }
   }
@@ -302,6 +417,8 @@ export class MirrorView {
   public dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
+    this.backReflectiveMesh.geometry.dispose();
+    this.backReflectiveMaterial.dispose();
     this.edgeLine.geometry.dispose();
     this.edgeMaterial.dispose();
     this.normalArrow.dispose();

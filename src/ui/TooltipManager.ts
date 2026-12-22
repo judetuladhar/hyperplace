@@ -44,6 +44,14 @@ export const TOOLTIP_REGISTRY: Record<string, TooltipEntry> = {
       <p>Reflections are expanded level-by-level (breadth-first) and capped at 500 total virtual instances across all objects to keep frame rates responsive.</p>
     `
   },
+  'ghost-appearance': {
+    summary: 'Toggle reflected objects between Highlighted (tinted wireframe) and Normal (natural material).',
+    infoTitle: 'Reflection Appearance: Highlight vs. Normal',
+    infoBodyHtml: `
+      <p><strong>Highlight:</strong> Tints reflected objects with a subtle translucent glow and wireframe edge so virtual chambers are easy to distinguish from physical objects.</p>
+      <p><strong>Normal:</strong> Renders reflected objects with their natural solid shading and no wireframe highlight, matching real-world mirror reflections.</p>
+    `
+  },
   presets: {
     summary: 'Load a ready-made 2-Mirror Wedge or 3D Coxeter Cone scene preset.',
     infoTitle: 'Quick Scene Presets',
@@ -96,6 +104,12 @@ export const TOOLTIP_REGISTRY: Record<string, TooltipEntry> = {
       <p>Spawns three congruent triangular mirrors meeting at a common apex vertex to form a 3-sided conical chamber with an open front aperture.</p>
       <p>Equal pairwise angles of <code>90&deg;</code> yield an 8-chamber orthogonal cone; other angles let you inspect spherical Coxeter chambers in real time.</p>
     `
+  },
+  'mirror-surface': {
+    summary: 'Switch between Single-Sided (striped non-reflective back) and Double-Sided (reflective on both faces).'
+  },
+  'mirror-shape': {
+    summary: 'Switch this mirror between Square, Triangle (right), Equilateral, Pentagon, Hexagon, Octagon, or Circle.'
   },
   'adjust-mode': {
     summary: 'Choose Symmetric (both sides move) or Anchored (keep one face fixed) angle adjustment.',

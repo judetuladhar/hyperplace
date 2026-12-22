@@ -51,6 +51,7 @@ export class ControlsManualModal {
                 <li><span>Strafe Left / Right</span><kbd>A / D</kbd></li>
                 <li><span>Elevate / Descend</span><kbd>E or Space / Q</kbd></li>
                 <li><span>Flight Boost</span><kbd>Hold Shift</kbd></li>
+                <li><span>Focus Selected</span><kbd>F</kbd></li>
               </ul>
             </section>
 

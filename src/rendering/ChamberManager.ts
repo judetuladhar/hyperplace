@@ -8,6 +8,22 @@ export const MIN_REFLECTION_DEPTH = 1;
 export const MAX_REFLECTION_DEPTH = 99;
 export const MAX_VIRTUAL_GHOSTS = 500;
 export type ReflectionDepth = number;
+export type GhostAppearance = 'highlighted' | 'normal';
+
+export interface MirrorStencilRefs {
+  front: number;
+  back?: number;
+}
+
+interface CachedMirror {
+  faceId: string;
+  mirror: Mirror;
+  plane: THREE.Plane;
+  normal: THREE.Vector3;
+  worldVertices: THREE.Vector3[];
+  stencilRef: number;
+  isBackFace: boolean;
+}
 
 interface ChamberGhost {
   mesh: THREE.Mesh;
@@ -20,7 +36,8 @@ interface ReflectionNode {
   worldPosition: THREE.Vector3;
   worldQuaternion: THREE.Quaternion;
   depth: number;
-  lastMirrorId: string | null;
+  lastMirrorEntityId: string | null;
+  lastMirrorFaceId: string | null;
   mirrorPath: string[];
 }
 
@@ -35,10 +52,12 @@ export class ChamberManager {
   private readonly group: THREE.Group;
 
   private mode: MirrorDisplayMode = 'optical';
+  private ghostAppearance: GhostAppearance = 'highlighted';
   private maxDepth = 2;
   private ghosts: ChamberGhost[] = [];
   private allocatedMaterials: THREE.Material[] = [];
   private lastBuildCapped = false;
+  private rebuildRafId: number | null = null;
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly boxEdges = new THREE.EdgesGeometry(this.boxGeo);
@@ -55,14 +74,15 @@ export class ChamberManager {
 
   private readonly modeListeners = new Set<(mode: MirrorDisplayMode) => void>();
   private readonly depthListeners = new Set<(depth: number) => void>();
+  private readonly appearanceListeners = new Set<(appearance: GhostAppearance) => void>();
   private readonly unbindEvents: Array<() => void> = [];
-  private readonly mirrorStencilRefs = new Map<string, number>();
-  private readonly onStencilMapUpdated?: (map: Map<string, number>) => void;
+  private readonly mirrorStencilRefs = new Map<string, MirrorStencilRefs>();
+  private readonly onStencilMapUpdated?: (map: Map<string, MirrorStencilRefs>) => void;
 
   constructor(
     scene: THREE.Scene,
     workspaceState: WorkspaceState,
-    onStencilMapUpdated?: (map: Map<string, number>) => void
+    onStencilMapUpdated?: (map: Map<string, MirrorStencilRefs>) => void
   ) {
     this.scene = scene;
     this.workspaceState = workspaceState;
@@ -78,10 +98,36 @@ export class ChamberManager {
 
   private bindEvents(): void {
     this.unbindEvents.push(
-      this.workspaceState.onEntityAdded(() => this.rebuild()),
-      this.workspaceState.onEntityRemoved(() => this.rebuild()),
-      this.workspaceState.onEntityUpdated(() => this.rebuild())
+      this.workspaceState.onEntityAdded(() => this.scheduleRebuild()),
+      this.workspaceState.onEntityRemoved(() => this.scheduleRebuild()),
+      this.workspaceState.onEntityUpdated(() => this.scheduleRebuild())
     );
+  }
+
+  public scheduleRebuild(): void {
+    if (this.rebuildRafId !== null) return;
+    this.rebuildRafId = requestAnimationFrame(() => {
+      this.rebuildRafId = null;
+      this.rebuild();
+    });
+  }
+
+  public setGhostAppearance(appearance: GhostAppearance): void {
+    if (this.ghostAppearance === appearance) return;
+    this.ghostAppearance = appearance;
+    for (const listener of this.appearanceListeners) {
+      listener(this.ghostAppearance);
+    }
+    this.rebuild();
+  }
+
+  public getGhostAppearance(): GhostAppearance {
+    return this.ghostAppearance;
+  }
+
+  public onGhostAppearanceChange(listener: (appearance: GhostAppearance) => void): () => void {
+    this.appearanceListeners.add(listener);
+    return () => this.appearanceListeners.delete(listener);
   }
 
   public setMode(newMode: MirrorDisplayMode): void {
@@ -135,6 +181,10 @@ export class ChamberManager {
   }
 
   public rebuild(): void {
+    if (this.rebuildRafId !== null) {
+      cancelAnimationFrame(this.rebuildRafId);
+      this.rebuildRafId = null;
+    }
     this.lastBuildCapped = false;
 
     if (this.mode === 'disabled') {
@@ -148,20 +198,56 @@ export class ChamberManager {
     const mirrors = entities.filter((e): e is Mirror => e instanceof Mirror);
     const refObjects = entities.filter((e): e is ReferenceObject => e instanceof ReferenceObject);
 
-    const mirrorMap = new Map<string, Mirror>();
+    const cachedMirrors: CachedMirror[] = [];
+    const cachedMirrorMap = new Map<string, CachedMirror>();
     this.mirrorStencilRefs.clear();
+    let nextStencilIndex = 0;
     for (let i = 0; i < mirrors.length; i++) {
       const m = mirrors[i];
-      mirrorMap.set(m.id, m);
-      this.mirrorStencilRefs.set(m.id, (i % 255) + 1);
+      const frontRef = (nextStencilIndex++ % 255) + 1;
+      const worldVertices = m.getWorldVertices();
+      const plane = m.getPlane();
+      const normal = plane.normal.clone().normalize();
+      const frontCached: CachedMirror = {
+        faceId: m.id,
+        mirror: m,
+        plane,
+        normal,
+        worldVertices,
+        stencilRef: frontRef,
+        isBackFace: false
+      };
+      cachedMirrors.push(frontCached);
+      cachedMirrorMap.set(frontCached.faceId, frontCached);
+
+      if (m.doubleSided) {
+        const backRef = (nextStencilIndex++ % 255) + 1;
+        const backNormal = normal.clone().negate();
+        const backPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(backNormal, worldVertices[0] ?? m.position);
+        const backCached: CachedMirror = {
+          faceId: `${m.id}:back`,
+          mirror: m,
+          plane: backPlane,
+          normal: backNormal,
+          worldVertices,
+          stencilRef: backRef,
+          isBackFace: true
+        };
+        cachedMirrors.push(backCached);
+        cachedMirrorMap.set(backCached.faceId, backCached);
+        this.mirrorStencilRefs.set(m.id, { front: frontRef, back: backRef });
+      } else {
+        this.mirrorStencilRefs.set(m.id, { front: frontRef });
+      }
     }
     this.onStencilMapUpdated?.(this.mirrorStencilRefs);
 
-    if (mirrors.length === 0 || refObjects.length === 0) {
+    if (cachedMirrors.length === 0 || refObjects.length === 0) {
       return;
     }
 
     const isOptical = this.mode === 'optical';
+    const isNormal = this.ghostAppearance === 'normal';
     const queue: ReflectionNode[] = [];
     const seenByKey = new Map<string, SeenTransform[]>();
     const ghostCountBySource = new Map<string, number>();
@@ -176,9 +262,8 @@ export class ChamberManager {
       ghostCountBySource.set(obj.id, 0);
 
       if (isOptical) {
-        for (const m of mirrors) {
-          const refId = this.mirrorStencilRefs.get(m.id) ?? 1;
-          seenByKey.set(`${obj.id}_${refId}`, [{ pos: rootPos, quat: rootQuat }]);
+        for (const cm of cachedMirrors) {
+          seenByKey.set(`${obj.id}_${cm.stencilRef}`, [{ pos: rootPos, quat: rootQuat }]);
         }
       } else {
         seenByKey.set(obj.id, [{ pos: rootPos, quat: rootQuat }]);
@@ -189,7 +274,8 @@ export class ChamberManager {
         worldPosition: rootPos,
         worldQuaternion: rootQuat,
         depth: 0,
-        lastMirrorId: null,
+        lastMirrorEntityId: null,
+        lastMirrorFaceId: null,
         mirrorPath: []
       });
     }
@@ -214,7 +300,7 @@ export class ChamberManager {
 
       const nextDepth = node.depth + 1;
 
-      for (const mirror of mirrors) {
+      for (const cm of cachedMirrors) {
         if (this.ghosts.length >= MAX_VIRTUAL_GHOSTS) {
           this.lastBuildCapped = true;
           break;
@@ -224,30 +310,33 @@ export class ChamberManager {
           break;
         }
 
+        const mirror = cm.mirror;
+
         // Self-reflection loop prevention: mirror cannot reflect its own direct reflection
-        if (mirror.id === node.lastMirrorId) continue;
+        if (mirror.id === node.lastMirrorEntityId) continue;
 
         // Mutual front-half-space check: prevent multi-bounce across mirrors behind each other
-        if (node.lastMirrorId !== null) {
-          const lastMirror = mirrorMap.get(node.lastMirrorId);
-          if (lastMirror && !this.areMirrorsMutuallyVisible(lastMirror, mirror)) {
+        if (node.lastMirrorFaceId !== null) {
+          const lastCached = cachedMirrorMap.get(node.lastMirrorFaceId);
+          if (lastCached && !this.areMirrorsMutuallyVisible(lastCached, cm)) {
             continue;
           }
         } else {
           // Direct reflection occlusion: cull only if all sample points on candidate are occluded
-          if (this.isMirrorFullyOccludedFromPoint(node.worldPosition, mirror, mirrors)) {
+          if (this.isMirrorFullyOccludedFromPoint(node.worldPosition, cm, cachedMirrors)) {
             continue;
           }
         }
 
-        const plane = mirror.getPlane();
+        const plane = cm.plane;
         const dist = plane.distanceToPoint(node.worldPosition);
 
         // One-sided validity check: only reflect if point lies on active front reflective face
         if (dist <= 0.01) continue;
 
         // Mathematical reflected position: P' = P - 2 * dist * normal
-        const reflectedPos = mirror.reflectPoint(node.worldPosition);
+        const normal = cm.normal;
+        const reflectedPos = node.worldPosition.clone().addScaledVector(normal, -2 * dist);
         if (
           !Number.isFinite(reflectedPos.x) ||
           !Number.isFinite(reflectedPos.y) ||
@@ -259,13 +348,12 @@ export class ChamberManager {
         const surfacePoint = new THREE.Vector3().lerpVectors(node.worldPosition, reflectedPos, 0.5);
 
         // Mathematical reflected orientation via Householder matrix
-        const normal = plane.normal.clone().normalize();
         const nodeMatrix = new THREE.Matrix4().makeRotationFromQuaternion(node.worldQuaternion);
         const refMatrix = this.computeReflectionMatrix(normal);
         const reflectedRotMatrix = refMatrix.clone().multiply(nodeMatrix).multiply(refMatrix);
         const reflectedQuat = new THREE.Quaternion().setFromRotationMatrix(reflectedRotMatrix);
 
-        const stencilRef = this.mirrorStencilRefs.get(mirror.id) ?? 1;
+        const stencilRef = cm.stencilRef;
         const dedupKey = isOptical ? `${node.sourceObj.id}_${stencilRef}` : node.sourceObj.id;
         let seenList = seenByKey.get(dedupKey);
         if (!seenList) {
@@ -280,22 +368,22 @@ export class ChamberManager {
 
         const depthDecay = Math.pow(0.65, nextDepth - 1);
         const baseOpacity = isOptical ? 0.70 : 0.45;
-        const opacity = Math.max(0.06, baseOpacity * depthDecay);
+        const opacity = isNormal ? (isOptical ? 1.0 : 0.88) : Math.max(0.06, baseOpacity * depthDecay);
 
         const isCube = node.sourceObj.shape === 'cube';
         const ghostGeo = isCube ? this.boxGeo : this.sphereGeo;
 
-        const matKey = `${node.sourceObj.id}_${nextDepth}_${isOptical ? stencilRef : 0}`;
+        const matKey = `${node.sourceObj.id}_${nextDepth}_${isOptical ? stencilRef : 0}_${this.ghostAppearance}`;
         let ghostMat = ghostMatCache.get(matKey);
         if (!ghostMat) {
           ghostMat = new THREE.MeshStandardMaterial({
             color: node.sourceObj.color,
-            transparent: true,
+            transparent: isNormal ? !isOptical : true,
             opacity,
-            roughness: 0.2,
-            metalness: 0.15,
-            emissive: isOptical ? 0x071e3d : 0x0284c7,
-            emissiveIntensity: (isOptical ? 0.25 : 0.18) * depthDecay,
+            roughness: isNormal ? 0.35 : 0.2,
+            metalness: isNormal ? 0.1 : 0.15,
+            emissive: isNormal ? 0x000000 : isOptical ? 0x071e3d : 0x0284c7,
+            emissiveIntensity: isNormal ? 0 : (isOptical ? 0.25 : 0.18) * depthDecay,
             depthTest: !isOptical,
             depthWrite: false,
             stencilWrite: isOptical,
@@ -308,12 +396,14 @@ export class ChamberManager {
           this.allocatedMaterials.push(ghostMat);
         }
 
+        const ghostRenderOrder = isOptical ? 2 + Math.max(0, 100 - nextDepth) : 1;
+
         const ghostMesh = new THREE.Mesh(ghostGeo, ghostMat);
         ghostMesh.position.copy(reflectedPos);
         ghostMesh.quaternion.copy(reflectedQuat);
         ghostMesh.scale.copy(node.sourceObj.scale);
         ghostMesh.frustumCulled = false;
-        ghostMesh.renderOrder = isOptical ? 2 : 1;
+        ghostMesh.renderOrder = ghostRenderOrder;
 
         const outlineGeo = isCube ? this.boxEdges : this.sphereEdges;
         const outlineKey = `${nextDepth}_${isOptical ? stencilRef : 0}`;
@@ -337,7 +427,8 @@ export class ChamberManager {
 
         const ghostOutline = new THREE.LineSegments(outlineGeo, outlineMat);
         ghostOutline.frustumCulled = false;
-        ghostOutline.renderOrder = isOptical ? 2 : 1;
+        ghostOutline.renderOrder = ghostRenderOrder;
+        ghostOutline.visible = !isNormal;
         ghostMesh.add(ghostOutline);
 
         // Ray connecting parent position to mirror surface to reflection
@@ -369,38 +460,41 @@ export class ChamberManager {
             worldPosition: reflectedPos,
             worldQuaternion: reflectedQuat,
             depth: nextDepth,
-            lastMirrorId: mirror.id,
-            mirrorPath: [...node.mirrorPath, mirror.id]
+            lastMirrorEntityId: mirror.id,
+            lastMirrorFaceId: cm.faceId,
+            mirrorPath: [...node.mirrorPath, cm.faceId]
           });
         }
       }
     }
   }
 
-  private areMirrorsMutuallyVisible(mA: Mirror, mB: Mirror): boolean {
-    const planeA = mA.getPlane();
-    const planeB = mB.getPlane();
-    const vertsA = mA.getWorldVertices();
-    const vertsB = mB.getWorldVertices();
-
-    const aInFrontOfB = vertsA.some((v) => planeB.distanceToPoint(v) > 1e-3);
+  private areMirrorsMutuallyVisible(mA: CachedMirror, mB: CachedMirror): boolean {
+    const aInFrontOfB = mA.worldVertices.some((v) => mB.plane.distanceToPoint(v) > 1e-4);
     if (!aInFrontOfB) return false;
 
-    const bInFrontOfA = vertsB.some((v) => planeA.distanceToPoint(v) > 1e-3);
+    const bInFrontOfA = mB.worldVertices.some((v) => mA.plane.distanceToPoint(v) > 1e-4);
     return bInFrontOfA;
   }
 
   private segmentIntersectsMirrorPolygon(
     p0: THREE.Vector3,
     p1: THREE.Vector3,
-    occluder: Mirror
+    occluder: CachedMirror
   ): boolean {
+    // Fast plane-side rejection avoids triangle math when both endpoints lie on the same side
+    const d0 = occluder.plane.distanceToPoint(p0);
+    const d1 = occluder.plane.distanceToPoint(p1);
+    if ((d0 > 1e-4 && d1 > 1e-4) || (d0 < -1e-4 && d1 < -1e-4)) {
+      return false;
+    }
+
     const dir = new THREE.Vector3().subVectors(p1, p0);
     const len = dir.length();
     if (len < 1e-5) return false;
 
     const ray = new THREE.Ray(p0, dir.divideScalar(len));
-    const verts = occluder.getWorldVertices();
+    const verts = occluder.worldVertices;
     if (verts.length < 3) return false;
 
     const target = new THREE.Vector3();
@@ -418,14 +512,14 @@ export class ChamberManager {
 
   private isMirrorFullyOccludedFromPoint(
     origin: THREE.Vector3,
-    candidate: Mirror,
-    allMirrors: Mirror[]
+    candidate: CachedMirror,
+    allMirrors: CachedMirror[]
   ): boolean {
-    const samples = [candidate.position, ...candidate.getWorldVertices()];
+    const samples = [candidate.mirror.position, ...candidate.worldVertices];
     for (const pt of samples) {
       let ptOccluded = false;
       for (const other of allMirrors) {
-        if (other.id === candidate.id) continue;
+        if (other.isBackFace || other.mirror.id === candidate.mirror.id) continue;
         if (this.segmentIntersectsMirrorPolygon(origin, pt, other)) {
           ptOccluded = true;
           break;
@@ -481,6 +575,10 @@ export class ChamberManager {
   }
 
   public dispose(): void {
+    if (this.rebuildRafId !== null) {
+      cancelAnimationFrame(this.rebuildRafId);
+      this.rebuildRafId = null;
+    }
     for (const unbind of this.unbindEvents) {
       unbind();
     }

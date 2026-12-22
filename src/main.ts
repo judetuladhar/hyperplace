@@ -110,10 +110,13 @@ class SceneApp {
     });
 
     this.chamberManager = new ChamberManager(this.scene, this.workspaceState, (stencilMap) => {
-      for (const [mirrorId, ref] of stencilMap.entries()) {
+      for (const [mirrorId, refs] of stencilMap.entries()) {
         const view = this.views.get(mirrorId);
         if (view instanceof MirrorView) {
-          view.setStencilRef(ref);
+          view.setStencilRef(refs.front);
+          if (refs.back !== undefined) {
+            view.setBackStencilRef(refs.back);
+          }
         }
       }
     });
@@ -130,8 +133,7 @@ class SceneApp {
         this.gridSettings = { ...settings };
         this.rebuildGrids();
       },
-      initialGridSettings: this.gridSettings,
-      onLoadPreset: (preset) => this.workspaceState.loadScenePreset(preset)
+      initialGridSettings: this.gridSettings
     });
 
     window.addEventListener('resize', this.handleResize);

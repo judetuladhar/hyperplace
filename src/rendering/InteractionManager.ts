@@ -954,6 +954,23 @@ export class InteractionManager {
       return;
     }
 
+    if (!isCtrlOrCmd && !event.altKey && key === 'f') {
+      const targets = this.workspaceState.getEffectiveTransformTargets();
+      const focusTarget = new THREE.Vector3(0, 0.8, 0);
+      if (targets.length > 0) {
+        focusTarget.set(0, 0, 0);
+        for (const t of targets) {
+          focusTarget.add(t.position);
+        }
+        focusTarget.divideScalar(targets.length);
+      }
+      const delta = focusTarget.clone().sub(this.orbitControls.target);
+      this.orbitControls.target.copy(focusTarget);
+      this.camera.position.add(delta);
+      this.orbitControls.update();
+      return;
+    }
+
     if (key === 't') {
       this.setTransformMode('translate');
     } else if (key === 'r') {

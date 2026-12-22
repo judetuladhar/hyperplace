@@ -2,6 +2,42 @@ import * as THREE from 'three';
 import { WorkspaceEntity, RotationAxisMode, ActiveRotationAxis, rotateEntityAroundAxis } from './Entity';
 
 export type HingeAxis = 'center' | 'left' | 'right';
+export type MirrorShapePreset = 'square' | 'triangle' | 'equilateral' | 'pentagon' | 'hexagon' | 'octagon' | 'circle';
+
+export function buildMirrorShapeVertices(shape: MirrorShapePreset, radius = 1.2): THREE.Vector3[] {
+  if (shape === 'square') {
+    return [
+      new THREE.Vector3(-1, -1, 0),
+      new THREE.Vector3(1, -1, 0),
+      new THREE.Vector3(1, 1, 0),
+      new THREE.Vector3(-1, 1, 0)
+    ];
+  }
+  if (shape === 'triangle') {
+    return [
+      new THREE.Vector3(-1, -1, 0),
+      new THREE.Vector3(1, -1, 0),
+      new THREE.Vector3(-1, 1, 0)
+    ];
+  }
+  const sides =
+    shape === 'equilateral'
+      ? 3
+      : shape === 'pentagon'
+        ? 5
+        : shape === 'hexagon'
+          ? 6
+          : shape === 'octagon'
+            ? 8
+            : 24;
+  const startAngle = sides % 2 === 1 ? Math.PI * 0.5 : Math.PI * 0.5 - Math.PI / sides;
+  const verts: THREE.Vector3[] = [];
+  for (let i = 0; i < sides; i++) {
+    const theta = startAngle + (i * 2 * Math.PI) / sides;
+    verts.push(new THREE.Vector3(Math.cos(theta) * radius, Math.sin(theta) * radius, 0));
+  }
+  return verts;
+}
 
 export interface MirrorConfig {
   id?: string;
@@ -11,6 +47,7 @@ export interface MirrorConfig {
   rotation?: THREE.Euler;
   scale?: THREE.Vector3;
   zeroThickness?: boolean;
+  doubleSided?: boolean;
   hingeAxis?: HingeAxis;
   rotationAxisMode?: RotationAxisMode;
   customAxisAnchor?: THREE.Vector3;
@@ -30,6 +67,7 @@ export class Mirror implements WorkspaceEntity {
   public readonly rotation: THREE.Euler;
   public readonly scale: THREE.Vector3;
   public zeroThickness: boolean;
+  public doubleSided: boolean;
   public hingeAxis: HingeAxis;
   public rotationAxisMode: RotationAxisMode;
   public customAxisAnchor: THREE.Vector3;
@@ -53,6 +91,7 @@ export class Mirror implements WorkspaceEntity {
     this.rotation = config.rotation ? config.rotation.clone() : new THREE.Euler(0, 0, 0);
     this.scale = config.scale ? config.scale.clone() : new THREE.Vector3(1, 1, 1);
     this.zeroThickness = config.zeroThickness ?? true;
+    this.doubleSided = config.doubleSided ?? false;
 
     if (config.rotationAxisMode) {
       this.rotationAxisMode = config.rotationAxisMode;
@@ -85,6 +124,12 @@ export class Mirror implements WorkspaceEntity {
   public setZeroThickness(active: boolean): void {
     if (this.zeroThickness === active) return;
     this.zeroThickness = active;
+    this.notifyChanged();
+  }
+
+  public setDoubleSided(active: boolean): void {
+    if (this.doubleSided === active) return;
+    this.doubleSided = active;
     this.notifyChanged();
   }
 
@@ -281,14 +326,18 @@ export class Mirror implements WorkspaceEntity {
 
   public convertToTriangle(): void {
     if (this.localVertices.length === 3) return;
+    this.setLocalVertices(buildMirrorShapeVertices('triangle'));
+  }
 
-    this.localVertices = [
-      new THREE.Vector3(-1, -1, 0),
-      new THREE.Vector3(1, -1, 0),
-      new THREE.Vector3(0, 1, 0)
-    ];
+  public removeLastVertex(): void {
+    if (this.localVertices.length <= 3) return;
+    this.localVertices.pop();
     this.verticesVersion++;
     this.notifyChanged();
+  }
+
+  public setShapePreset(shape: MirrorShapePreset): void {
+    this.setLocalVertices(buildMirrorShapeVertices(shape));
   }
 
   public resetToSquare(size = 2): void {

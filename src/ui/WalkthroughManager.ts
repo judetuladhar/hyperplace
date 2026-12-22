@@ -113,7 +113,7 @@ const WALKTHROUGH_STEPS: WalkthroughStep[] = [
     placement: 'center',
     bodyHtml: `
       <p>Hover over almost any toolbar button, sidebar action, or inspector label to see a <strong>context-sensitive helper tooltip</strong>. Technical controls also include a <strong>[?] info button</strong> that opens an in-depth explanation modal.</p>
-      <p>Use <strong>Presets</strong> in the top bar to load calibrated 2-Mirror Wedges or 3-Mirror Cones (based on Roe Goodman's analysis of dihedral and conical reflection groups), or reopen <strong>Manual</strong> and <strong>Tour</strong> anytime.</p>
+      <p>Use the <strong>Templates</strong> section or build custom mirror assemblies (guided by Roe Goodman's analysis of dihedral and conical reflection groups), and reopen <strong>Manual</strong> or <strong>Tour</strong> anytime from the top bar.</p>
     `
   }
 ];

@@ -1,7 +1,6 @@
 import { InteractionManager } from '../rendering/InteractionManager';
 import { MirrorDisplayMode } from '../rendering/MirrorView';
 import { MIN_REFLECTION_DEPTH, MAX_REFLECTION_DEPTH } from '../rendering/ChamberManager';
-import { ScenePresetId } from '../core/state/WorkspaceState';
 
 export type EnvironmentTheme = 'dark' | 'slate' | 'bright';
 
@@ -21,7 +20,6 @@ export interface TopToolbarOptions {
   onOpenManual?: () => void;
   onGridSettingsChange?: (settings: GridSettings) => void;
   initialGridSettings?: GridSettings;
-  onLoadPreset?: (preset: ScenePresetId) => void;
   onStartTour?: () => void;
   onOpenAbout?: () => void;
 }
@@ -35,7 +33,6 @@ export class TopToolbar {
   private readonly onTogglePresentationMode?: () => void;
   private readonly onOpenManual?: () => void;
   private readonly onGridSettingsChange?: (settings: GridSettings) => void;
-  private readonly onLoadPreset?: (preset: ScenePresetId) => void;
   private readonly onStartTour?: () => void;
   private readonly onOpenAbout?: () => void;
 
@@ -45,8 +42,6 @@ export class TopToolbar {
   private rotateBtn!: HTMLButtonElement;
   private scaleBtn!: HTMLButtonElement;
   private themeBtn!: HTMLButtonElement;
-  private presetsBtn!: HTMLButtonElement;
-  private presetsPopover!: HTMLElement;
   private gridBtn!: HTMLButtonElement;
   private gridPopover!: HTMLElement;
   private presentationBtn!: HTMLButtonElement;
@@ -78,7 +73,6 @@ export class TopToolbar {
     this.onTogglePresentationMode = options.onTogglePresentationMode;
     this.onOpenManual = options.onOpenManual;
     this.onGridSettingsChange = options.onGridSettingsChange;
-    this.onLoadPreset = options.onLoadPreset;
     this.onStartTour = options.onStartTour;
     this.onOpenAbout = options.onOpenAbout;
     this.currentDepth = options.initialDepth ?? 2;
@@ -179,34 +173,6 @@ export class TopToolbar {
 
       <div class="header-right">
         <div class="grid-popover-wrapper">
-          <button id="btn-presets-popover" class="theme-cycle-btn" type="button" data-tooltip-id="presets">
-            <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-              <polyline points="2 17 12 22 22 17"></polyline>
-              <polyline points="2 12 12 17 22 12"></polyline>
-            </svg>
-            <span>Presets</span>
-          </button>
-          <div id="presets-popover" class="grid-popover presets-popover hidden" role="dialog" aria-label="Scene presets">
-            <span class="property-label">Quick Scene Presets</span>
-            <div class="presets-popover-list">
-              <button type="button" class="preset-option-btn" data-scene-preset="wedge">
-                <span class="preset-option-title">2-Mirror Wedge (60&deg;)</span>
-                <span class="preset-option-meta">I2(3), 6 chambers</span>
-              </button>
-              <button type="button" class="preset-option-btn" data-scene-preset="octahedral">
-                <span class="preset-option-title">(2,3,4) Octahedral Cone</span>
-                <span class="preset-option-meta">90&deg;, 60&deg;, 45&deg;, 48 chambers</span>
-              </button>
-              <button type="button" class="preset-option-btn" data-scene-preset="icosahedral">
-                <span class="preset-option-title">(2,3,5) Icosahedral Cone</span>
-                <span class="preset-option-meta">90&deg;, 60&deg;, 36&deg;, 120 chambers</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="grid-popover-wrapper">
           <button id="btn-grid-popover" class="theme-cycle-btn" type="button" data-tooltip-id="grid">
             <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2"></rect>
@@ -258,6 +224,8 @@ export class TopToolbar {
           <span>Presentation</span>
         </button>
 
+        <div class="header-vdivider"></div>
+
         <button id="btn-start-tour" class="theme-cycle-btn" type="button" data-tooltip-id="tour">
           <svg class="tool-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
@@ -295,8 +263,6 @@ export class TopToolbar {
     this.rotateBtn = this.container.querySelector('#btn-mode-rotate') as HTMLButtonElement;
     this.scaleBtn = this.container.querySelector('#btn-mode-scale') as HTMLButtonElement;
     this.themeBtn = this.container.querySelector('#btn-theme-cycle') as HTMLButtonElement;
-    this.presetsBtn = this.container.querySelector('#btn-presets-popover') as HTMLButtonElement;
-    this.presetsPopover = this.container.querySelector('#presets-popover') as HTMLElement;
     this.gridBtn = this.container.querySelector('#btn-grid-popover') as HTMLButtonElement;
     this.gridPopover = this.container.querySelector('#grid-settings-popover') as HTMLElement;
     this.presentationBtn = this.container.querySelector('#btn-presentation-mode') as HTMLButtonElement;
@@ -378,25 +344,8 @@ export class TopToolbar {
       this.onOpenManual?.();
     });
 
-    this.presetsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.gridPopover.classList.add('hidden');
-      this.presetsPopover.classList.toggle('hidden');
-    });
-
-    this.presetsPopover.querySelectorAll<HTMLButtonElement>('[data-scene-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const preset = btn.getAttribute('data-scene-preset') as ScenePresetId | null;
-        if (preset) {
-          this.presetsPopover.classList.add('hidden');
-          this.onLoadPreset?.(preset);
-        }
-      });
-    });
-
     this.gridBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.presetsPopover.classList.add('hidden');
       this.gridPopover.classList.toggle('hidden');
     });
 
@@ -404,14 +353,10 @@ export class TopToolbar {
       if (!this.gridPopover.classList.contains('hidden') && !this.gridPopover.contains(e.target as Node) && !this.gridBtn.contains(e.target as Node)) {
         this.gridPopover.classList.add('hidden');
       }
-      if (!this.presetsPopover.classList.contains('hidden') && !this.presetsPopover.contains(e.target as Node) && !this.presetsBtn.contains(e.target as Node)) {
-        this.presetsPopover.classList.add('hidden');
-      }
     });
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        this.presetsPopover.classList.add('hidden');
         this.gridPopover.classList.add('hidden');
       }
     });
